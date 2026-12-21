@@ -10,9 +10,11 @@ use mc_samfile::Project;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Upper bound on the steps of one motion segment, to keep memory use bounded
-/// (the SAM importer uses the same limit).
+/// Upper bound on the steps of a whole motion, to keep memory use bounded (the
+/// importer has the same limit).
 pub const MAX_STEPS: u32 = 1_000_000;
+/// Upper bound on the parts of one motion.
+pub const MAX_PARTS: usize = 1000;
 
 /// Errors that make an edit or a file invalid. An unfinished mechanism is not
 /// an error, see [`Status`].
@@ -27,7 +29,7 @@ pub enum EditError {
     #[error("link {0} does not exist")]
     UnknownLink(u32),
     #[error(
-        "motion of element {0} needs a positive duration, a finite travel and 1 to {MAX_STEPS} steps"
+        "motion of element {0} needs a positive duration, a finite travel and 1 to {MAX_STEPS} steps in at most {MAX_PARTS} parts"
     )]
     BadMotion(u32),
     #[error("link {0} needs an end that is supported in x and y to carry a rotary drive")]
@@ -348,7 +350,7 @@ impl Sketch {
             }
         }
         for i in &self.inputs {
-            if i.motion.is_empty() || !i.motion.iter().all(Step::is_valid) {
+            if !is_valid_motion(&i.motion) {
                 return Err(EditError::BadMotion(i.element));
             }
             let segments = i.motion.iter().copied().map(Step::to_segment).collect();
@@ -501,7 +503,7 @@ impl Step {
         self.duration.is_finite()
             && self.duration > 0.0
             && self.travel.is_finite()
-            && (1..=MAX_STEPS).contains(&self.steps)
+            && self.steps >= 1
     }
 }
 
@@ -510,4 +512,11 @@ fn number(mech: &Mechanism, id: CoordId) -> u32 {
     match mech.coords[id.0].label {
         CoordLabel::NodeX(nr) | CoordLabel::NodeY(nr) | CoordLabel::Angle(nr) => nr,
     }
+}
+
+fn is_valid_motion(motion: &[Step]) -> bool {
+    let steps: u64 = motion.iter().map(|s| u64::from(s.steps)).sum();
+    (1..=MAX_PARTS).contains(&motion.len())
+        && motion.iter().all(Step::is_valid)
+        && steps <= u64::from(MAX_STEPS)
 }

@@ -3,6 +3,8 @@
 //! In the browser reading is asynchronous, so everything arrives through the
 //! [`Inbox`], also on the desktop.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -174,15 +176,42 @@ fn write_project(path: &Path, sketch: &Sketch) -> FileEvent {
 fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
     // Keep a symbolic link and replace the file it points to.
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(format!(".{}.tmp", std::process::id()));
-    let temp = PathBuf::from(temp);
-    let result = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, &path));
+    let (mut file, temp) = create_beside(&path)?;
+    let written = file.write_all(text.as_bytes());
+    drop(file); // Windows does not rename an open file.
+    let result = written.and_then(|()| std::fs::rename(&temp, &path));
     if result.is_err() {
         // Best effort: the original error is the one worth reporting.
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+/// A new, empty temporary file next to `path`. Never opens something that is
+/// already there: in a shared folder another user could have placed a link to
+/// a file of ours under that name.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_beside(path: &Path) -> std::io::Result<(std::fs::File, PathBuf)> {
+    let mut attempt = 0;
+    loop {
+        let temp = temp_name(path, attempt);
+        let created = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp);
+        match created {
+            Ok(file) => return Ok((file, temp)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists && attempt < 100 => attempt += 1,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn temp_name(path: &Path, attempt: u32) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}-{attempt}.tmp", std::process::id()));
+    PathBuf::from(name)
 }
 
 /// Reads files dropped on the window into `inbox`.
@@ -319,5 +348,23 @@ mod tests {
     fn suggested_name_replaces_the_extension() {
         assert_eq!(suggested_name("SLCR.SAM"), "SLCR.mcraft");
         assert_eq!(suggested_name("Untitled"), "Untitled.mcraft");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_does_not_write_through_a_link_planted_as_the_temporary_file() {
+        let dir = TempDir::new("planted-link");
+        let target = dir.0.join("bar.mcraft");
+        let victim = dir.0.join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        let planted = temp_name(&target, 0);
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        replace_file(&target, "new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert!(!target.is_symlink());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(planted.is_symlink());
     }
 }

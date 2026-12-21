@@ -6,7 +6,8 @@ use approx::assert_abs_diff_eq;
 use mc_core::analyze;
 use mc_edit::{
     Canvas, Coupling, DriveKind, EditError, Editor, End, Force, ForceBy, FormatError, Gravity,
-    LinkShape, MAX_STEPS, Selection, Sketch, Snap, Status, Step, Tool, from_json, to_json,
+    LinkShape, MAX_PARTS, MAX_STEPS, Selection, Sketch, Snap, Status, Step, Tool, from_json,
+    to_json,
 };
 use mc_samfile::import_project;
 
@@ -564,4 +565,21 @@ fn centre_of_mass_is_checked_on_a_massless_link() {
         assert!(result.is_err(), "{cog}");
         assert_eq!(*editor.sketch(), before);
     }
+}
+
+#[test]
+fn step_limit_covers_the_whole_motion() {
+    let mut sketch = demo();
+    let part = Step {
+        steps: MAX_STEPS / 2,
+        ..sketch.inputs[0].motion[0]
+    };
+    let element = sketch.inputs[0].element;
+    sketch.inputs[0].motion = vec![part; 2];
+    assert!(sketch.compile().is_ok());
+    sketch.inputs[0].motion = vec![part; 3];
+    assert_eq!(sketch.compile(), Err(EditError::BadMotion(element)));
+
+    sketch.inputs[0].motion = vec![Step { steps: 1, ..part }; MAX_PARTS + 1];
+    assert_eq!(sketch.compile(), Err(EditError::BadMotion(element)));
 }

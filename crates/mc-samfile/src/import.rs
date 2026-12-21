@@ -62,8 +62,11 @@ pub fn import_project(bytes: &[u8]) -> Result<Project, ImportError> {
     Ok(Project { mechanism, loads })
 }
 
-/// Upper bound on `NSTEPS` of one curve segment, to keep memory use bounded.
+/// Upper bound on `NSTEPS` of all curve segments of one input together, to keep
+/// memory use bounded.
 const MAX_STEPS: u32 = 1_000_000;
+/// Upper bound on the curve segments of one input.
+const MAX_PARTS: usize = 1000;
 
 fn required<'a>(tree: &'a SamTree, key: &str) -> Result<&'a SamNode, SamError> {
     tree.get(key).ok_or_else(|| SamError::Missing {
@@ -190,7 +193,8 @@ fn read_inputs(tree: &SamTree, builder: &mut MechanismBuilder) -> Result<(), Sam
             }
         }
         curves.sort_by_key(|curve| curve.line);
-        let mut segments = Vec::with_capacity(curves.len());
+        let mut segments = Vec::with_capacity(curves.len().min(MAX_PARTS));
+        let mut steps_left = MAX_STEPS;
         for curve in curves {
             if curve.key != "CLINEAR" {
                 return Err(SamError::Unsupported {
@@ -198,7 +202,15 @@ fn read_inputs(tree: &SamTree, builder: &mut MechanismBuilder) -> Result<(), Sam
                     line: curve.line,
                 });
             }
-            segments.push(read_linear(curve)?);
+            let max_steps = if segments.len() < MAX_PARTS {
+                steps_left
+            } else {
+                0
+            };
+            let segment = read_linear(curve, max_steps)?;
+            let Segment::Linear { steps, .. } = segment;
+            steps_left -= steps;
+            segments.push(segment);
         }
         if segments.is_empty() {
             return Err(SamError::Missing {
@@ -211,7 +223,8 @@ fn read_inputs(tree: &SamTree, builder: &mut MechanismBuilder) -> Result<(), Sam
     Ok(())
 }
 
-fn read_linear(curve: &SamNode) -> Result<Segment, SamError> {
+/// `max_steps` is what the earlier segments of the input leave over.
+fn read_linear(curve: &SamNode, max_steps: u32) -> Result<Segment, SamError> {
     let steps: u32 = curve.num("NSTEPS")?;
     let duration: f64 = curve.num("CTIME")?;
     let displacement: f64 = curve.num("MOTION")?;
@@ -219,7 +232,7 @@ fn read_linear(curve: &SamNode) -> Result<Segment, SamError> {
         key: key.to_owned(),
         line: curve.get(key).map_or(curve.line, |n| n.line),
     };
-    if !(1..=MAX_STEPS).contains(&steps) {
+    if !(1..=max_steps).contains(&steps) {
         return Err(bad("NSTEPS"));
     }
     if !duration.is_finite() || duration <= 0.0 {
@@ -713,6 +726,29 @@ ENDSAM
         );
         let ok = slider_crank_text("ROTMOTOR", "CLINEAR").replace("NSTEPS:36", "NSTEPS:1000000");
         assert!(import_sam(ok.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn caps_nsteps_of_the_whole_motion() {
+        let part = |steps: u32| {
+            format!("  CLINEAR:\n   NSTEPS:{steps}\n   CTIME:1\n   MOTION:1\n   ENDOBJ\n")
+        };
+        let with = |parts: String| {
+            let one = part(36).replace("MOTION:1\n", "MOTION:6.283185307179586\n");
+            let text = slider_crank_text("ROTMOTOR", "CLINEAR");
+            assert!(text.contains(&one));
+            text.replace(&one, &parts)
+        };
+        assert!(import_sam(with(part(500_000).repeat(2)).as_bytes()).is_ok());
+        for parts in [
+            part(500_000).repeat(2) + &part(1),
+            part(1).repeat(MAX_PARTS + 1),
+        ] {
+            assert!(matches!(
+                sam_err(&with(parts)),
+                SamError::BadNumber { key, .. } if key == "NSTEPS"
+            ));
+        }
     }
 }
 
