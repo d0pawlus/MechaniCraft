@@ -10,6 +10,8 @@ use crate::system::ModeSystem;
 const NEWTON_TOL: f64 = 1e-12;
 /// Maximum number of Newton linear solves per time step.
 const MAX_ITERATIONS: usize = 50;
+/// Smallest singular value, relative to the largest, of a full-rank Jacobian.
+const RANK_TOL: f64 = 1e-10;
 
 /// Kinematic state at one time point. Vectors are indexed by `CoordId`.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,15 +114,7 @@ impl ModeSystem<'_> {
 /// problems return `Err`. A failure at step `k` is stored in
 /// [`Trajectory::failure`] and `states` then holds steps `0..k`.
 pub fn analyze(mech: &Mechanism) -> Result<Trajectory, SolveError> {
-    mech.validate().map_err(SolveError::InvalidModel)?;
-    if mech.inputs.is_empty() {
-        return Err(SolveError::NoInputs);
-    }
-    let grid = mech.inputs[0].law.time_grid();
-    if mech.inputs.iter().any(|inp| inp.law.time_grid() != grid) {
-        return Err(SolveError::InputGridMismatch);
-    }
-
+    let grid = common_grid(mech)?;
     let problem = ModeSystem::new(mech)?;
 
     let mut states: Vec<State> = Vec::with_capacity(grid.len());
@@ -139,6 +133,43 @@ pub fn analyze(mech: &Mechanism) -> Result<Trajectory, SolveError> {
         states,
         failure: None,
     })
+}
+
+/// Validates the model and returns the time grid shared by all inputs.
+fn common_grid(mech: &Mechanism) -> Result<Vec<f64>, SolveError> {
+    mech.validate().map_err(SolveError::InvalidModel)?;
+    if mech.inputs.is_empty() {
+        return Err(SolveError::NoInputs);
+    }
+    let grid = mech.inputs[0].law.time_grid();
+    if mech.inputs.iter().any(|inp| inp.law.time_grid() != grid) {
+        return Err(SolveError::InputGridMismatch);
+    }
+    Ok(grid)
+}
+
+/// Checks whether [`analyze`] can start, without running the motion.
+///
+/// Reports the same structural errors as [`analyze`]. In addition the
+/// Jacobian in the initial position must have full rank: a system with one
+/// overconstrained and one loose part has as many equations as unknowns, but
+/// is reported as [`SolveError::Singular`] at step 0.
+pub fn check_start(mech: &Mechanism) -> Result<(), SolveError> {
+    common_grid(mech)?;
+    let problem = ModeSystem::new(mech)?;
+    // Every input adds an equation, so the square Jacobian is not empty (the
+    // SVD of an empty matrix would panic).
+    let q: Vec<f64> = mech.coords.iter().map(|c| c.value0).collect();
+    let jacobian = problem.assemble(&q, &vec![0.0; q.len()]).jacobian;
+    let singular = SolveError::Singular { step: 0, t: 0.0 };
+    if !jacobian.iter().all(|v| v.is_finite()) {
+        return Err(singular);
+    }
+    let sv = jacobian.singular_values();
+    if sv.min() <= RANK_TOL * sv.max() {
+        return Err(singular);
+    }
+    Ok(())
 }
 
 fn solve_step(
