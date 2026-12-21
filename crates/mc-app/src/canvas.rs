@@ -1,66 +1,98 @@
-//! Painting the mechanism in its current frame.
+//! Painting mechanisms: shared by the animation and the editor.
 
-use eframe::egui::{self, Color32, Pos2, Sense, Shape, Stroke};
-use mc_view::{Document, LinkKind, Playback, SceneNode, ViewTransform};
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use mc_edit::LinkShape;
+use mc_view::{Document, LinkKind, Playback, ViewTransform};
 
 /// Empty border around the mechanism, in points.
-const MARGIN: f64 = 32.0;
+pub const MARGIN: f64 = 32.0;
 const LINK_WIDTH: f32 = 4.0;
 const SLIDER_WIDTH: f32 = 8.0;
 const NODE_RADIUS: f32 = 4.0;
 const SUPPORT_SIZE: f32 = 10.0;
 const PATH_WIDTH: f32 = 1.5;
+const DRIVE_RADIUS: f32 = 14.0;
+/// Grid lines beyond this number would only fill the area.
+const MAX_GRID_LINES: f64 = 500.0;
+
+/// Width of a link line.
+pub fn link_width(shape: LinkShape) -> f32 {
+    match shape {
+        LinkShape::Beam => LINK_WIDTH,
+        LinkShape::Slider => SLIDER_WIDTH,
+    }
+}
+
+/// Screen position of model point `p`.
+pub fn to_pos(vt: &ViewTransform, p: [f64; 2]) -> Pos2 {
+    let s = vt.to_screen(p);
+    // Screen coordinates fit comfortably in f32.
+    Pos2::new(s[0] as f32, s[1] as f32)
+}
+
+/// Model point at screen position `p`.
+pub fn to_model(vt: &ViewTransform, p: Pos2) -> [f64; 2] {
+    vt.to_model([f64::from(p.x), f64::from(p.y)])
+}
+
+/// Origin and size of `rect` for a [`ViewTransform`].
+pub fn area(rect: Rect) -> ([f64; 2], [f64; 2]) {
+    (
+        [f64::from(rect.min.x), f64::from(rect.min.y)],
+        [f64::from(rect.width()), f64::from(rect.height())],
+    )
+}
 
 /// Paints `doc` at the playback frame, with the path of `path_node`.
 pub fn paint(ui: &mut egui::Ui, doc: &Document, playback: &Playback, path_node: Option<u32>) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
-    let rect = response.rect;
     let (Some(bounds), Some(frame)) = (doc.bounds(), playback.frame()) else {
         return;
     };
-    let vt = ViewTransform::fit(
-        bounds,
-        [f64::from(rect.min.x), f64::from(rect.min.y)],
-        [f64::from(rect.width()), f64::from(rect.height())],
-        MARGIN,
-    );
-    let to_pos = |p: [f64; 2]| {
-        let s = vt.to_screen(p);
-        // Screen coordinates fit comfortably in f32.
-        Pos2::new(s[0] as f32, s[1] as f32)
-    };
+    let (origin, size) = area(response.rect);
+    let vt = ViewTransform::fit(bounds, origin, size, MARGIN);
     let visuals = ui.visuals();
     let fg = visuals.strong_text_color();
     let accent = visuals.selection.bg_fill;
-    let faint = visuals.weak_text_color();
 
     if let Some(nr) = path_node {
-        let points: Vec<Pos2> = doc.node_path(nr).into_iter().map(to_pos).collect();
+        let points: Vec<Pos2> = doc
+            .node_path(nr)
+            .into_iter()
+            .map(|p| to_pos(&vt, p))
+            .collect();
         painter.add(Shape::line(points, Stroke::new(PATH_WIDTH, accent)));
     }
     for seg in doc.link_segments(frame) {
-        let width = match seg.kind {
-            LinkKind::Beam => LINK_WIDTH,
-            LinkKind::Slider => SLIDER_WIDTH,
+        let shape = match seg.kind {
+            LinkKind::Beam => LinkShape::Beam,
+            LinkKind::Slider => LinkShape::Slider,
         };
-        painter.line_segment([to_pos(seg.p), to_pos(seg.q)], Stroke::new(width, fg));
+        painter.line_segment(
+            [to_pos(&vt, seg.p), to_pos(&vt, seg.q)],
+            Stroke::new(link_width(shape), fg),
+        );
     }
     for node in &doc.scene.nodes {
         let Some(p) = doc.node_position(frame, node.nr) else {
             continue;
         };
-        let center = to_pos(p);
-        paint_support(&painter, node, center, faint);
-        painter.circle_filled(center, NODE_RADIUS, visuals.panel_fill);
-        painter.circle_stroke(center, NODE_RADIUS, Stroke::new(1.5, fg));
+        let center = to_pos(&vt, p);
+        let fixed = (node.fixed_x, node.fixed_y);
+        paint_support(&painter, fixed, center, visuals.weak_text_color());
+        paint_node(&painter, center, visuals.panel_fill, fg);
     }
 }
 
+pub fn paint_node(painter: &Painter, center: Pos2, fill: Color32, line: Color32) {
+    painter.circle(center, NODE_RADIUS, fill, Stroke::new(1.5, line));
+}
+
 /// Triangle for a fixed node, a line under or beside a node fixed in one axis.
-fn paint_support(painter: &egui::Painter, node: &SceneNode, c: Pos2, color: Color32) {
+pub fn paint_support(painter: &Painter, fixed: (bool, bool), c: Pos2, color: Color32) {
     let s = SUPPORT_SIZE;
     let stroke = Stroke::new(1.5, color);
-    match (node.fixed_x, node.fixed_y) {
+    match fixed {
         (true, true) => {
             let pts = vec![
                 c,
@@ -90,5 +122,64 @@ fn paint_support(painter: &egui::Painter, node: &SceneNode, c: Pos2, color: Colo
             );
         }
         (false, false) => {}
+    }
+}
+
+/// Curved arrow around a driven joint; counter-clockwise when `positive`.
+pub fn paint_rotary_drive(painter: &Painter, c: Pos2, positive: bool, color: Color32) {
+    const POINTS: u8 = 24;
+    // Three quarters of a turn; the screen y axis points down.
+    let sign = if positive { -1.0 } else { 1.0 };
+    let at = |i: u8| {
+        let a = sign * 1.5 * std::f32::consts::PI * f32::from(i) / f32::from(POINTS);
+        c + DRIVE_RADIUS * Vec2::angled(a)
+    };
+    let stroke = Stroke::new(2.0, color);
+    painter.line((0..=POINTS).map(at).collect(), stroke);
+    let tip = at(POINTS);
+    let dir = (tip - at(POINTS - 2)).normalized();
+    paint_arrow_head(painter, tip, dir, stroke);
+}
+
+/// Arrow along a link whose length is driven.
+pub fn paint_length_drive(painter: &Painter, a: Pos2, b: Pos2, positive: bool, color: Color32) {
+    let dir = if positive { b - a } else { a - b }.normalized();
+    let mid = a + 0.5 * (b - a) + DRIVE_RADIUS * dir.rot90();
+    let half = 1.5 * DRIVE_RADIUS * dir;
+    let stroke = Stroke::new(2.0, color);
+    painter.line_segment([mid - half, mid + half], stroke);
+    paint_arrow_head(painter, mid + half, dir, stroke);
+}
+
+fn paint_arrow_head(painter: &Painter, tip: Pos2, dir: Vec2, stroke: Stroke) {
+    for side in [dir.rot90(), -dir.rot90()] {
+        painter.line_segment([tip, tip - 6.0 * dir + 4.0 * side], stroke);
+    }
+}
+
+/// Square grid with `spacing` in model units; the axes are drawn stronger.
+pub fn paint_grid(painter: &Painter, vt: &ViewTransform, rect: Rect, spacing: f64, color: Color32) {
+    let min = to_model(vt, rect.left_bottom());
+    let max = to_model(vt, rect.right_top());
+    let count = (max[0] - min[0]).max(max[1] - min[1]) / spacing;
+    if !count.is_finite() || count > MAX_GRID_LINES {
+        return;
+    }
+    let stroke = |v: f64| {
+        let strength = if v.abs() < 0.5 * spacing { 0.6 } else { 0.2 };
+        Stroke::new(1.0, color.gamma_multiply(strength))
+    };
+    for axis in 0..2 {
+        let mut k = (min[axis] / spacing).ceil();
+        while k * spacing <= max[axis] {
+            let v = k * spacing;
+            let p = to_pos(vt, [v, v]);
+            if axis == 0 {
+                painter.vline(p.x, rect.y_range(), stroke(v));
+            } else {
+                painter.hline(rect.x_range(), p.y, stroke(v));
+            }
+            k += 1.0;
+        }
     }
 }

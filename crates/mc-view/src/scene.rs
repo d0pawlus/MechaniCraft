@@ -49,6 +49,13 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    /// Smallest rectangle around `points`; `None` without points.
+    pub fn around(points: impl IntoIterator<Item = [f64; 2]>) -> Option<Self> {
+        points.into_iter().fold(None, |acc: Option<Self>, p| {
+            Some(acc.map_or(Self::of_point(p), |b| b.including(p)))
+        })
+    }
+
     fn of_point(p: [f64; 2]) -> Self {
         Self { min: p, max: p }
     }
@@ -117,18 +124,17 @@ impl Scene {
 
 /// Rectangle containing every node of `scene` in every state of `traj`.
 pub(crate) fn trajectory_bounds(scene: &Scene, traj: &Trajectory) -> Option<Bounds> {
-    traj.states
-        .iter()
-        .flat_map(|s| {
-            scene
-                .nodes
-                .iter()
-                .filter_map(move |n| point(&s.q, [n.x, n.y]))
-        })
-        .filter(|p| p[0].is_finite() && p[1].is_finite())
-        .fold(None, |acc: Option<Bounds>, p| {
-            Some(acc.map_or(Bounds::of_point(p), |b| b.including(p)))
-        })
+    Bounds::around(
+        traj.states
+            .iter()
+            .flat_map(|s| {
+                scene
+                    .nodes
+                    .iter()
+                    .filter_map(move |n| point(&s.q, [n.x, n.y]))
+            })
+            .filter(|p| p[0].is_finite() && p[1].is_finite()),
+    )
 }
 
 fn point(q: &[f64], ids: [CoordId; 2]) -> Option<[f64; 2]> {

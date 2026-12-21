@@ -1,0 +1,542 @@
+use std::path::Path;
+
+use eframe::egui::{Event, Pos2, Rect, Vec2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use mc_edit::{Tool, to_json};
+
+use super::*;
+
+type Ui = Harness<'static, ViewerApp>;
+
+const SIZE: Vec2 = vec2(1100.0, 760.0);
+
+fn harness(app: ViewerApp) -> Ui {
+    let mut h = Harness::builder().with_size(SIZE).build_ui_state(
+        |ui, app: &mut ViewerApp| {
+            let ctx = ui.ctx().clone();
+            app.tick(&ctx);
+            app.show(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h
+}
+
+fn press(h: &mut Ui, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+/// Screen position of model point `p` in the drawing area.
+fn screen(h: &Ui, p: [f64; 2]) -> Pos2 {
+    let camera = h.state().camera.expect("edit mode was shown");
+    let rect: Rect = h.state().drawing_rect.expect("edit mode was shown");
+    let vt = camera.transform(
+        [f64::from(rect.min.x), f64::from(rect.min.y)],
+        [f64::from(rect.width()), f64::from(rect.height())],
+    );
+    let s = vt.to_screen(p);
+    Pos2::new(s[0] as f32, s[1] as f32)
+}
+
+fn drag(h: &mut Ui, from: [f64; 2], to: [f64; 2]) {
+    let (a, b) = (screen(h, from), screen(h, to));
+    h.hover_at(a);
+    h.run_steps(1);
+    h.drag_at(a);
+    h.run_steps(1);
+    for i in 1..=4 {
+        h.hover_at(a + (b - a) * (i as f32 / 4.0));
+        h.run_steps(1);
+    }
+    h.drop_at(b);
+    h.run_steps(2);
+}
+
+fn click(h: &mut Ui, p: [f64; 2]) {
+    let pos = screen(h, p);
+    h.hover_at(pos);
+    h.run_steps(1);
+    h.drag_at(pos);
+    h.run_steps(1);
+    h.drop_at(pos);
+    h.run_steps(2);
+}
+
+/// Click with press and release in one frame, as fast clicks and trackpad taps
+/// arrive.
+fn tap(h: &mut Ui, p: [f64; 2]) {
+    let pos = screen(h, p);
+    h.hover_at(pos);
+    h.drag_at(pos);
+    h.drop_at(pos);
+    h.run_steps(3);
+}
+
+/// Draws a crank-rocker in a new project with the mouse.
+fn draw_four_bar(h: &mut Ui) {
+    press(h, "New");
+    drag(h, [-0.2, -0.1], [-0.2, 0.0]);
+    drag(h, [-0.2, 0.0], [0.15, 0.15]);
+    drag(h, [0.15, 0.15], [0.2, -0.1]);
+    press(h, "Support");
+    click(h, [-0.2, -0.1]);
+    click(h, [0.2, -0.1]);
+    press(h, "Drive");
+    click(h, [-0.2, -0.05]);
+}
+
+fn doc_name(app: &ViewerApp) -> Option<&str> {
+    app.doc.as_ref().map(|d| d.name.as_str())
+}
+
+// --- opening -----------------------------------------------------------------
+
+#[test]
+fn starts_with_demo_playing_and_defaults_chosen() {
+    let app = ViewerApp::new();
+    let doc = app.doc.as_ref().expect("demo loaded");
+    assert_eq!(doc.name, DEMO_NAME);
+    assert_eq!(app.mode, Mode::View);
+    assert!(app.playback.playing);
+    assert_eq!(app.channel.map(|c| doc.label(c)).as_deref(), Some("x3"));
+    assert_eq!(app.path_node, Some(2));
+    assert!(app.error.is_none());
+    assert!(!app.editor.is_dirty());
+}
+
+#[test]
+fn failed_open_keeps_project_and_reports_name() {
+    let mut app = ViewerApp::new();
+    app.open("broken.sam", b"garbage", None);
+    assert_eq!(doc_name(&app), Some(DEMO_NAME));
+    let err = app.error.clone().unwrap();
+    assert!(err.starts_with("broken.sam: import failed"), "{err}");
+
+    app.open("broken.mcraft", b"{", None);
+    assert_eq!(app.name, DEMO_NAME);
+    let err = app.error.clone().unwrap();
+    assert!(err.starts_with("broken.mcraft: not a Mech"), "{err}");
+
+    app.open("again.sam", DEMO.as_bytes(), None);
+    assert!(app.error.is_none());
+    assert_eq!(doc_name(&app), Some("again.sam"));
+}
+
+#[test]
+fn only_native_files_are_saved_over() {
+    let mut app = ViewerApp::new();
+    app.open("a.sam", DEMO.as_bytes(), Some("/tmp/a.sam".into()));
+    assert_eq!(app.path, None);
+    let native = to_json(app.editor.sketch());
+    app.open("a.mcraft", native.as_bytes(), Some("/tmp/a.mcraft".into()));
+    assert_eq!(app.path.as_deref(), Some(Path::new("/tmp/a.mcraft")));
+    assert_eq!(app.mode, Mode::View);
+}
+
+#[test]
+fn unfinished_project_opens_for_editing() {
+    let start = DEMO.find("INPUT:").unwrap();
+    let end = DEMO.find("GRAVITY:").unwrap();
+    let text = format!("{}{}", &DEMO[..start], &DEMO[end..]);
+    let mut app = ViewerApp::new();
+    app.open("no-input.sam", text.as_bytes(), None);
+    assert_eq!(app.name, "no-input.sam");
+    assert_eq!(app.mode, Mode::Edit);
+    assert!(app.doc.is_none() && app.error.is_none());
+    assert_eq!(
+        *app.status(),
+        Status::Loose {
+            missing: 1,
+            driven: false
+        }
+    );
+}
+
+#[test]
+fn skipped_loads_stay_announced_while_editing() {
+    let text = DEMO.replace(
+        "  X:0.4\n  Y:0\n",
+        "  X:0.4\n  Y:0\n  FORCEBLOCK:\n   EDNR:3\n   ISTORQUE:1\n   ARGTYPE:2\n   DISABLED:0\n",
+    );
+    let mut app = ViewerApp::new();
+    app.open("torque.sam", text.as_bytes(), None);
+    let mut h = harness(app);
+    press(&mut h, "Edit");
+    assert!(
+        h.query_by_label_contains("will not be saved").is_some(),
+        "the warning is visible in edit mode"
+    );
+}
+
+// --- editing ---------------------------------------------------------------------
+
+#[test]
+fn four_bar_is_drawn_with_the_mouse_and_animated() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    let app = h.state_mut();
+    assert_eq!(app.editor.sketch().nodes.len(), 4);
+    assert_eq!(app.editor.sketch().links.len(), 3);
+    assert_eq!(*app.status(), Status::Ready);
+
+    press(&mut h, "View");
+    let app = h.state();
+    let doc = app.doc.as_ref().expect("animated");
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    assert_eq!(doc.frame_count(), 121);
+    assert!(app.playback.playing);
+}
+
+#[test]
+fn click_within_one_frame_reaches_the_tool() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Edit");
+    press(&mut h, "Support");
+    tap(&mut h, [0.4, 0.0]);
+    let node = *h.state().editor.sketch().node(3).unwrap();
+    assert_eq!(
+        (node.fix_x, node.fix_y),
+        (true, false),
+        "after rolling in x"
+    );
+}
+
+#[test]
+fn saved_project_opens_the_same() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    let app = h.state_mut();
+    let sketch = app.editor.sketch().clone();
+    assert!(app.editor.is_dirty());
+    app.inbox.push(FileEvent::Saved {
+        name: "bar.mcraft".into(),
+        path: Some("/tmp/bar.mcraft".into()),
+        sketch: Box::new(sketch.clone()),
+    });
+    h.run_steps(2);
+    let app = h.state_mut();
+    assert!(!app.editor.is_dirty());
+    assert_eq!(app.name, "bar.mcraft");
+    app.open("bar.mcraft", to_json(&sketch).as_bytes(), None);
+    assert_eq!(*app.editor.sketch(), sketch);
+    assert!(app.doc.is_some());
+}
+
+#[test]
+fn mechanism_that_locks_shows_the_part_it_can_do() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "New");
+    // The crank is longer than the rocker: no full turn is possible.
+    drag(&mut h, [-0.2, -0.1], [-0.2, 0.15]);
+    drag(&mut h, [-0.2, 0.15], [0.1, 0.05]);
+    drag(&mut h, [0.1, 0.05], [0.1, -0.1]);
+    press(&mut h, "Support");
+    click(&mut h, [-0.2, -0.1]);
+    click(&mut h, [0.1, -0.1]);
+    press(&mut h, "Drive");
+    click(&mut h, [-0.2, 0.0]);
+    assert_eq!(*h.state_mut().status(), Status::Ready);
+    press(&mut h, "View");
+    let doc = h.state().doc.as_ref().expect("partial animation");
+    assert!(doc.frame_count() > 1 && doc.frame_count() < 121);
+    assert!(h.query_by_label_contains("kinematics stopped").is_some());
+}
+
+#[test]
+fn view_choices_survive_an_edit_by_label() {
+    let mut app = ViewerApp::new();
+    let doc = app.doc.as_ref().unwrap();
+    app.channel = doc.channel_by_label("y2'");
+    app.path_node = Some(3);
+    app.set_mode(Mode::Edit);
+    // A new node shifts the coordinate ids of the angles, deleting node 3
+    // removes what the path was drawn for.
+    app.editor.apply(|s| s.move_node(2, [0.1, 0.1])).unwrap();
+    app.set_mode(Mode::View);
+    let label = |app: &ViewerApp| {
+        let doc = app.doc.as_ref().unwrap();
+        app.channel.map(|c| doc.label(c))
+    };
+    assert_eq!(label(&app).as_deref(), Some("y2'"));
+    assert_eq!(app.path_node, Some(3));
+
+    app.editor.apply(|s| s.delete_link(2)).unwrap();
+    app.channel = app.doc.as_ref().unwrap().channel_by_label("x3");
+    app.set_mode(Mode::View);
+    assert_eq!(app.path_node, None, "node 3 is gone");
+    let doc = app.doc.as_ref().expect("the crank still turns");
+    assert!(app.channel.is_some_and(|c| !doc.samples(c).is_empty()));
+}
+
+#[test]
+fn keyboard_undoes_redoes_and_deletes() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    let drawn = h.state().editor.sketch().clone();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(2);
+    assert!(h.state().editor.sketch().inputs.is_empty());
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run_steps(2);
+    assert_eq!(*h.state().editor.sketch(), drawn);
+
+    h.state_mut().canvas.tool = Tool::Select;
+    click(&mut h, [0.15, 0.15]);
+    h.key_press(Key::Delete);
+    h.run_steps(2);
+    assert_eq!(h.state().editor.sketch().links.len(), 1);
+}
+
+#[test]
+fn dragging_empty_space_moves_the_view_only() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Edit");
+    let before = h.state().camera.unwrap();
+    let sketch = h.state().editor.sketch().clone();
+    drag(&mut h, [0.2, -0.05], [0.25, -0.05]);
+    let after = h.state().camera.unwrap();
+    assert!(after.center[0] < before.center[0]);
+    assert_eq!(*h.state().editor.sketch(), sketch);
+}
+
+#[test]
+fn wheel_zooms_about_the_pointer() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Edit");
+    let point = [0.4, 0.0];
+    let pos = screen(&h, point);
+    let before = h.state().camera.unwrap().scale;
+    h.hover_at(pos);
+    h.event(Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 100.0),
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(20);
+    assert!(h.state().camera.unwrap().scale > 1.2 * before);
+    assert!(screen(&h, point).distance(pos) < 0.5);
+}
+
+/// Shows node 2 of the demo, clicks into its "x" field and leaves it.
+#[test]
+fn visiting_a_field_does_not_change_the_value() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Edit");
+    h.state_mut()
+        .canvas
+        .select(Some(mc_edit::Selection::Node(2)));
+    h.run_steps(2);
+    let sketch = h.state().editor.sketch().clone();
+    let field = h.get_by_label("x").rect().center();
+    for _ in 0..2 {
+        h.hover_at(field);
+        h.drag_at(field);
+        h.drop_at(field);
+        h.run_steps(3);
+    }
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert_eq!(*h.state().editor.sketch(), sketch);
+    assert!(!h.state().editor.is_dirty());
+}
+
+// --- unsaved changes ----------------------------------------------------------------
+
+#[test]
+fn replacing_a_changed_project_asks_first() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    let drawn = h.state().editor.sketch().clone();
+
+    for button in ["New", "Demo"] {
+        press(&mut h, button);
+        assert!(h.query_by_label("Discard unsaved changes?").is_some());
+        press(&mut h, "Keep editing");
+        assert_eq!(*h.state().editor.sketch(), drawn);
+        assert!(h.query_by_label("Discard unsaved changes?").is_none());
+    }
+
+    h.state().inbox.push(FileEvent::Opened {
+        name: "other.sam".into(),
+        bytes: DEMO.into(),
+        path: None,
+    });
+    h.run_steps(3);
+    assert_eq!(*h.state().editor.sketch(), drawn);
+    press(&mut h, "Discard changes");
+    assert_eq!(h.state().name, "other.sam");
+    assert!(!h.state().editor.is_dirty());
+}
+
+#[test]
+fn failed_save_keeps_the_changes_marked() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    h.state_mut().path = Some("/definitely/missing/x.mcraft".into());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert!(h.state().editor.is_dirty());
+    let err = h.state().error.as_deref().unwrap();
+    assert!(err.starts_with("x.mcraft: not saved"), "{err}");
+}
+
+// --- regressions found in review ----------------------------------------------------
+
+/// Opens the "x" field of node 2 for typing and enters `text`.
+fn type_x(h: &mut Ui, text: &str) {
+    press(h, "Edit");
+    h.state_mut()
+        .canvas
+        .select(Some(mc_edit::Selection::Node(2)));
+    h.run_steps(2);
+    let field = h.get_by_label("x").rect().center();
+    h.hover_at(field);
+    h.drag_at(field);
+    h.drop_at(field);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+fn node_x(h: &Ui, nr: u32) -> f64 {
+    h.state().editor.sketch().node(nr).unwrap().x
+}
+
+#[test]
+fn shortcuts_work_right_after_a_button() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    press(&mut h, "Beam");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(2);
+    assert!(h.state().editor.sketch().inputs.is_empty());
+}
+
+#[test]
+fn typed_value_survives_a_click_on_another_node() {
+    let mut h = harness(ViewerApp::new());
+    type_x(&mut h, "0.09");
+    tap(&mut h, [0.4, 0.0]);
+    assert_eq!(node_x(&h, 2), 0.09);
+    assert_ne!(node_x(&h, 3), 0.09);
+}
+
+#[test]
+fn saving_includes_the_value_being_typed() {
+    let mut h = harness(ViewerApp::new());
+    let file = std::env::temp_dir().join(format!("mcraft-typed-{}.mcraft", std::process::id()));
+    h.state_mut().path = Some(file.clone());
+    h.run_steps(2);
+    type_x(&mut h, "0.09");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(4);
+    let written = std::fs::read(&file).unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(from_json(&written).unwrap().node(2).unwrap().x, 0.09);
+}
+
+#[test]
+fn skipped_loads_stay_announced_when_other_loads_are_added() {
+    let text = DEMO.replace(
+        "  X:0.4\n  Y:0\n",
+        "  X:0.4\n  Y:0\n  FORCEBLOCK:\n   EDNR:3\n   ISTORQUE:1\n   ARGTYPE:2\n   DISABLED:0\n",
+    );
+    let mut app = ViewerApp::new();
+    app.open("torque.sam", text.as_bytes(), None);
+    app.editor.apply(|s| s.set_node_mass(2, 1.0)).unwrap();
+    app.set_mode(Mode::View);
+    let doc = app.doc.as_ref().unwrap();
+    assert!(doc.forces.is_some());
+    assert!(
+        doc.warnings.iter().any(|w| w.contains("not imported")),
+        "{:?}",
+        doc.warnings
+    );
+}
+
+/// Crank and rod in line with a guide across them: the counts match, but the
+/// first step cannot be solved.
+#[test]
+fn dead_position_opens_for_editing_with_a_reason() {
+    let mut app = ViewerApp::new();
+    app.editor
+        .apply(|s| {
+            s.move_node(2, [0.1, 0.0])?;
+            s.move_node(3, [0.4, 0.0])?;
+            s.set_support(3, true, false)
+        })
+        .unwrap();
+    assert_eq!(*app.status(), Status::Singular);
+    let text = to_json(app.editor.sketch());
+    app.open("dead.mcraft", text.as_bytes(), None);
+    assert_eq!(app.mode, Mode::Edit);
+    assert!(app.doc.is_none());
+}
+
+#[test]
+fn mass_on_an_imported_beam_acts_in_its_middle() {
+    let mut imported = read_sam(DEMO.as_bytes()).unwrap();
+    imported.project.loads = Default::default();
+    let sketch = Sketch::from_project(&imported.project);
+    assert!(!sketch.links.is_empty());
+    assert!(sketch.links.iter().all(|l| l.cog == 0.5));
+}
+
+/// Click on a button with press and release in one frame.
+fn tap_button(h: &mut Ui, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    h.hover_at(pos);
+    h.drag_at(pos);
+    h.drop_at(pos);
+    h.run_steps(4);
+}
+
+#[test]
+fn tapping_a_header_button_keeps_the_typed_value() {
+    let mut h = harness(ViewerApp::new());
+    type_x(&mut h, "0.09");
+    tap_button(&mut h, "View");
+    assert_eq!(h.state().mode, Mode::View);
+    assert_eq!(node_x(&h, 2), 0.09);
+
+    let file = std::env::temp_dir().join(format!("mcraft-tap-{}.mcraft", std::process::id()));
+    h.state_mut().path = Some(file.clone());
+    h.run_steps(2);
+    type_x(&mut h, "0.08");
+    tap_button(&mut h, "Save");
+    let written = std::fs::read(&file).unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(from_json(&written).unwrap().node(2).unwrap().x, 0.08);
+}
+
+#[test]
+fn quit_shortcut_commits_the_typed_value_and_asks_to_close() {
+    let mut h = harness(ViewerApp::new());
+    type_x(&mut h, "0.09");
+    // Only the press: a step runs one frame per event and shows the last output.
+    h.event(egui::Event::Key {
+        key: Key::Q,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    });
+    let mut asked = false;
+    for _ in 0..4 {
+        h.step();
+        asked |= h
+            .output()
+            .viewport_output
+            .values()
+            .any(|v| v.commands.contains(&egui::ViewportCommand::Close));
+    }
+    assert!(asked);
+    assert_eq!(node_x(&h, 2), 0.09);
+    assert!(h.state().editor.is_dirty());
+}

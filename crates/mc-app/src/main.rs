@@ -8,6 +8,13 @@ fn main() -> eframe::Result {
             .with_title("MechaniCraft")
             .with_inner_size([1100.0, 760.0])
             .with_drag_and_drop(true),
+        // Quit in the default menu ends the process without a close request,
+        // so unsaved changes would be lost. `ViewerApp` handles Cmd+Q instead.
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(false);
+        })),
         ..Default::default()
     };
     eframe::run_native(
