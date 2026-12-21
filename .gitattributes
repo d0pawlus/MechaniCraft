@@ -1,0 +1,2 @@
+# Tests embed fixtures and match on "\n", so every checkout uses LF.
+* text=auto eol=lf
