@@ -32,7 +32,6 @@ Faza 1 i 2:
 
 Ograniczenia (szczegóły i plan prac w [backlogu](docs/backlog.md)):
 - Tarcie ma stałą siłę, niezależną od nacisku; w pobliżu zerowej prędkości jest wygładzone.
-- Brak pełnych testów części ścieżek błędów kinetostatyki i importu obciążeń.
 - Przy błędzie solvera sił `analyze --forces` zapisuje wynik częściowy (kod wyjścia `2`).
 
 ## Użycie

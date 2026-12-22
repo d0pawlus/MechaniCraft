@@ -9,7 +9,7 @@ use mc_kineto::{
     ElementInertia, ForceArg, ForceTable, ForceTrajectory, Gravity, KinetoError, LoadError, Loads,
     NodalForce, NodeMass, kinetostatics,
 };
-use mc_motion::{InputLaw, Segment};
+use mc_motion::{InputLaw, Profile, Segment};
 
 const G: f64 = 9.81;
 
@@ -391,12 +391,98 @@ fn kinetostatics_rejects_bad_loads() {
 #[test]
 fn short_state_is_error_not_panic() {
     let mech = slider_crank(0.5, law(1.0, 36), true);
-    let mut traj = analyze(&mech).unwrap();
-    traj.states[2].qdd.pop();
+    let full = analyze(&mech).unwrap();
+    let cut: [fn(&mut State); 3] = [|s| _ = s.q.pop(), |s| _ = s.qd.pop(), |s| _ = s.qdd.pop()];
+    for cut in cut {
+        let mut traj = full.clone();
+        cut(&mut traj.states[2]);
+        assert_eq!(
+            kinetostatics(&mech, &full_loads(), &traj).unwrap_err(),
+            KinetoError::StateLength { step: 2 }
+        );
+    }
+}
+
+#[test]
+fn mechanism_without_a_drive_is_a_setup_error() {
+    let mech = slider_crank(0.5, law(1.0, 36), true);
+    let traj = analyze(&mech).unwrap();
+    let mut loose = mech.clone();
+    loose.inputs.clear();
     assert_eq!(
-        kinetostatics(&mech, &full_loads(), &traj).unwrap_err(),
-        KinetoError::StateLength { step: 2 }
+        kinetostatics(&loose, &full_loads(), &traj).unwrap_err(),
+        KinetoError::Setup(SolveError::NotSquare {
+            equations: 6,
+            unknowns: 7
+        })
     );
+}
+
+#[test]
+fn states_before_a_singular_one_are_kept() {
+    let mech = slider_crank(0.5, law(1.0, 36), true);
+    let mut traj = analyze(&mech).unwrap();
+    // The rod without length has no direction.
+    let (from, to) = (mech.node(2).unwrap(), mech.node(3).unwrap());
+    let q = &mut traj.states[4].q;
+    q[to.0.0] = q[from.0.0];
+    q[to.1.0] = q[from.1.0];
+    let t = traj.states[4].t;
+    let ft = kinetostatics(&mech, &full_loads(), &traj).unwrap();
+    assert_eq!(ft.states.len(), 4);
+    assert_eq!(ft.failure, Some(KinetoError::Singular { step: 4, t }));
+}
+
+/// A turning arm that also gets longer: its length and its angle both change,
+/// so the energy balance includes the Coriolis part of its inertia.
+#[test]
+fn telescopic_arm_power_balance() {
+    let mut b = MechanismBuilder::new();
+    b.node(1, 0.0, 0.0, true, true)
+        .node(2, 0.3, 0.0, false, false)
+        .angle(10, 0.0, true)
+        .angle(11, 0.0, false)
+        .angle(12, 0.0, false)
+        .beam(1, 1, 2, 11, 12)
+        .rot_motor(2, 10, 11, false)
+        .input(1, move_by(0.2))
+        .input(2, move_by(3.0));
+    let mech = b.build().unwrap();
+    let (mass, inertia) = (2.0, 0.4);
+    let loads = Loads {
+        element_inertias: vec![ElementInertia {
+            element: 1,
+            mass,
+            cog: 0.5,
+            inertia,
+        }],
+        ..Loads::default()
+    };
+    let (traj, ft) = solve(&mech, &loads);
+    // Work of the drives against the kinetic energy, both over the whole run.
+    let energy = |s: &State| {
+        let cm = element_cm(&mech, s, 1, 2, 0.5);
+        0.5 * mass * dot(cm.v, cm.v) + 0.5 * inertia * cm.alpha_d * cm.alpha_d
+    };
+    let mut moved = 0.0_f64;
+    for (s, f) in traj.states.windows(3).zip(ft.states.windows(3)) {
+        let rate = (energy(&s[2]) - energy(&s[0])) / (s[2].t - s[0].t);
+        let power: f64 = f[1].power.iter().sum();
+        // The difference quotient is good to about 1e-4 of the peak.
+        assert_abs_diff_eq!(power, rate, epsilon = 1e-2);
+        moved = moved.max(power.abs());
+    }
+    assert!(moved > 1.0, "power {moved}");
+}
+
+/// Smooth motion from rest to rest within a second.
+fn move_by(displacement: f64) -> InputLaw {
+    InputLaw {
+        segments: vec![Segment {
+            profile: Profile::Polynomial,
+            ..Segment::linear(1.0, 400, displacement)
+        }],
+    }
 }
 
 #[test]

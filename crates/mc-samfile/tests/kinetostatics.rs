@@ -103,6 +103,7 @@ fn phase1_examples_kinetostatics() {
 #[test]
 fn examples_power_balance() {
     let Some(dir) = examples_dir() else { return };
+    let mut largest = 0.0_f64;
     let mut errors = Vec::new();
     for name in EXAMPLES {
         let (project, traj, forces) = match load(&dir, name) {
@@ -113,6 +114,10 @@ fn examples_power_balance() {
             }
         };
         let (mech, loads) = (&project.mechanism, &project.loads);
+        if forces.failure.is_some() || forces.states.is_empty() {
+            errors.push(format!("{name}: no complete forces: {:?}", forces.failure));
+            continue;
+        }
         for (k, (fs, s)) in forces.states.iter().zip(&traj.states).enumerate() {
             let f_app = applied_forces(mech, loads, s.t, &s.q, &s.qd);
             let f_in = inertia_forces(mech, loads, &s.q, &s.qd, &s.qdd);
@@ -120,6 +125,7 @@ fn examples_power_balance() {
                 .map(|c| s.qd[c] * (f_in[c] - f_app[c]))
                 .collect();
             let expected: f64 = terms.iter().sum();
+            largest = largest.max(expected.abs());
             let scale = terms.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
             let actual: f64 = fs.power.iter().sum();
             if (actual - expected).abs() > 1e-6 * scale {
@@ -131,6 +137,7 @@ fn examples_power_balance() {
         }
     }
     assert!(errors.is_empty(), "errors:\n{}", errors.join("\n"));
+    assert!(largest > 1e-3, "no example needs any power");
 }
 
 #[test]
@@ -143,7 +150,7 @@ fn examples_with_loads_have_nonzero_driving() {
             .iter()
             .filter_map(|s| s.driving.first())
             .fold(0.0_f64, |m, x| m.max(x.abs()));
-        assert!(max > 0.0, "{name}: driving force is identically zero");
+        assert!(max > 1e-6, "{name}: driving force is identically zero");
     }
 }
 
