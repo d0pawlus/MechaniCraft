@@ -12,6 +12,7 @@ mod format;
 mod gear;
 mod ops;
 mod sketch;
+mod study;
 mod track;
 
 pub use canvas::{Canvas, DraftKind, Selection, Snap, Tool};
@@ -24,4 +25,5 @@ pub use sketch::{
     Angle, Coupling, EditError, Force, ForceBy, Gravity, Input, Law, Link, LinkShape, MAX_PARTS,
     MAX_STEPS, Node, Sketch, Status, Step,
 };
+pub use study::{Aim, Bound, Goal, Limit, MAX_VARIABLES, Parameter, Study, Variable};
 pub use track::Track;

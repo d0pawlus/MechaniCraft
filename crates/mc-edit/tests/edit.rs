@@ -1137,3 +1137,55 @@ fn tracks_are_drawn_bent_and_deleted_with_the_pointer() {
     c.delete_selected(&mut e).unwrap();
     assert!(e.sketch().tracks.is_empty());
 }
+
+// --- optimization task -------------------------------------------------------
+
+#[test]
+fn study_is_saved_and_forgets_deleted_nodes() {
+    use mc_edit::{Aim, Goal, Parameter, Variable};
+    let mut s = driven_four_bar();
+    assert!(!to_json(&s).contains("study"), "left out when empty");
+    let variable = |of| Variable {
+        of,
+        min: 0.1,
+        max: 0.2,
+    };
+    let path = |node| Goal {
+        aim: Aim::Path {
+            node,
+            points: vec![[0.1, 0.2]],
+        },
+        weight: 1.0,
+    };
+    s.edit_study(|study| {
+        study.variables = vec![variable(Parameter::NodeX(3)), variable(Parameter::NodeY(2))];
+        study.goals = vec![path(3), path(2)];
+    })
+    .unwrap();
+    assert_eq!(from_json(to_json(&s).as_bytes()).unwrap(), s);
+    s.delete_node(3).unwrap();
+    assert_eq!(s.study.variables, [variable(Parameter::NodeY(2))]);
+    assert_eq!(s.study.goals, [path(2)]);
+    s.study.variables[0].max = f64::NAN;
+    assert!(s.compile().is_err(), "cannot be saved");
+}
+
+#[test]
+fn dimensions_of_a_node_are_set_together() {
+    use mc_edit::Parameter;
+    let mut s = four_bar();
+    let mut moved = s.clone();
+    moved.move_node(2, [0.05, 0.12]).unwrap();
+    s.set_parameters(&[(Parameter::NodeY(2), 0.12), (Parameter::NodeX(2), 0.05)])
+        .unwrap();
+    assert_eq!(s, moved);
+    assert_eq!(s.parameter(Parameter::NodeY(2)), Some(0.12));
+}
+
+#[test]
+fn deleting_an_end_of_a_link_deletes_the_tracks_on_it() {
+    let (mut s, nr) = tracked();
+    s.edit_track(nr, |t| t.body = Some(1)).unwrap();
+    s.delete_node(1).unwrap();
+    assert!(s.tracks.is_empty());
+}

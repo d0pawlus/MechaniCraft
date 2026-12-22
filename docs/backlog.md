@@ -58,3 +58,9 @@ Uwagi z review podglądu, odłożone.
 - Moment bezwładności kół zębatych i pasowych. Dziś masę mają tylko węzły i człony.
 - Napęd wprost na kole bez członu (koło „on its own”). Dziś trzeba dorysować korbę.
 - Tory zamknięte (rowek krzywki): splajn okresowy i parametr liczony modulo długość.
+
+## Faza 6
+
+- Kryterium fazy z przykładem SAM (optymalizacja toru) sprawdzić na Windows. Dziś jest test na własnym czworoboku.
+- Zmienne inne niż położenia węzłów: masy, sztywności sprężyn, promienie kół.
+- Równoległe ocenianie projektów na komputerze (wątki); w przeglądarce ich nie ma.

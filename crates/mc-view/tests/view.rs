@@ -395,3 +395,44 @@ fn channels_are_found_by_label() {
     assert_eq!(doc.label(c), "y2'");
     assert_eq!(doc.channel_by_label("x99"), None);
 }
+
+// --- formulas ----------------------------------------------------------------
+
+fn formula(doc: &Document, text: &str) -> Vec<[f64; 2]> {
+    let formula = mc_view::Formula::parse(text).unwrap();
+    doc.results().formula_samples(&formula).unwrap()
+}
+
+#[test]
+fn formulas_combine_channels_and_fixed_coordinates() {
+    let doc = demo();
+    let radius = formula(&doc, "hypot(x2 - x1, y2 - y1)");
+    assert_eq!(radius.len(), STATES);
+    for [_, r] in radius {
+        assert_abs_diff_eq!(r, CRANK, epsilon = 1e-9);
+    }
+    let time = formula(&doc, "t");
+    assert!(time.iter().all(|[t, v]| t == v));
+    let unknown = mc_view::Formula::parse("x3 + x99").unwrap();
+    let error = doc.results().formula_samples(&unknown).unwrap_err();
+    assert_eq!(error.to_string(), "unknown name x99");
+}
+
+#[test]
+fn reactions_carry_the_weight() {
+    let doc = demo();
+    let labels: Vec<String> = doc.channels().iter().map(|&c| doc.label(c)).collect();
+    assert!(labels.contains(&"RX1".to_owned()) && labels.contains(&"RY3".to_owned()));
+    // On average over a full turn the supports carry the weight, because the
+    // masses end with the velocity they began with.
+    let loads = &doc.project.loads;
+    let nodes = loads.node_masses.iter().map(|m| m.mass);
+    let mass: f64 = nodes
+        .chain(loads.element_inertias.iter().map(|e| e.mass))
+        .sum();
+    assert!(mass > 0.0);
+    let sum = formula(&doc, "RY1 + RY3");
+    assert_eq!(sum.len(), STATES);
+    let mean = sum[1..].iter().map(|p| p[1]).sum::<f64>() / 120.0;
+    assert_abs_diff_eq!(mean, mass * loads.gravity.unwrap().value, epsilon = 1e-6);
+}

@@ -61,6 +61,7 @@ Kody wyjścia `analyze`: `0` pełny wynik, `2` wynik częściowy kinematyki lub 
 | `mc-samfile` | parser i import plików SAM ASCII |
 | `mc-view` | model widoku bez GUI: dokument, geometria klatki, odtwarzanie, kanały, tor węzła |
 | `mc-edit` | edycja bez GUI: szkic, operacje, narzędzia rysowania, cofanie, format `.mcraft` |
+| `mc-opt` | optymalizacja wymiarów: losowe próbki, ewolucja różnicowa, Nelder–Mead |
 | `mc-app` | edytor i podgląd `mcraft-view` (eframe/egui, desktop i WASM) |
 | `mc-cli` | narzędzie `mcraft` |
 

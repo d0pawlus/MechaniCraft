@@ -417,6 +417,7 @@ impl Sketch {
             .retain(|f| f.node != nr && f.by.node() != Some(nr));
         self.torques.retain(|t| t.by.node() != Some(nr));
         self.tracks.retain(|t| t.node != nr);
+        self.study.remove_node(nr);
         self.gears
             .retain(|g| !g.wheels().iter().any(|w| w.node == nr));
         self.connectors.retain(|c| match c.between {

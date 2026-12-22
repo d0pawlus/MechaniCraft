@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::connector::{Connector, Torque};
 use crate::gear::Gear;
+use crate::study::Study;
 use crate::track::Track;
 
 /// Upper bound on the steps of a whole motion, to keep memory use bounded (the
@@ -62,6 +63,8 @@ pub enum EditError {
         "gear {0} needs teeth numbers above zero, and different ones when one gear is inside the other"
     )]
     BadTeeth(u32),
+    #[error("a number of the optimization is not finite")]
+    BadStudy,
     #[error("track {0} does not exist")]
     UnknownTrack(u32),
     #[error("a gear needs two nodes, or a node and a link to roll on")]
@@ -231,6 +234,11 @@ pub struct Sketch {
     pub gears: Vec<Gear>,
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// Formulas to plot, as text that may be wrong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formulas: Vec<String>,
+    #[serde(default, skip_serializing_if = "Study::is_empty")]
+    pub study: Study,
 }
 
 /// Whether a sketch can be animated, and if not, what is missing.
@@ -440,6 +448,9 @@ impl Sketch {
                 cog: l.cog,
             }
             .into());
+        }
+        if !self.study.is_finite() {
+            return Err(EditError::BadStudy);
         }
         let mechanism = b.build()?;
         let loads = self.loads()?;

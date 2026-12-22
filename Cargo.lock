@@ -1413,6 +1413,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-opt"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "mc-core",
+ "mc-edit",
+ "mc-kineto",
+ "mc-view",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mc-samfile"
 version = "0.1.0"
 dependencies = [
