@@ -8,11 +8,7 @@ use mc_motion::{InputLaw, Segment};
 
 fn law(duration: f64, steps: u32) -> InputLaw {
     InputLaw {
-        segments: vec![Segment::Linear {
-            duration,
-            steps,
-            displacement: 2.0 * PI,
-        }],
+        segments: vec![Segment::linear(duration, steps, 2.0 * PI)],
     }
 }
 
@@ -231,11 +227,7 @@ fn under_constrained_is_not_square() {
 #[test]
 fn linear_actuator_matches_analytic() {
     let drive = InputLaw {
-        segments: vec![Segment::Linear {
-            duration: 1.0,
-            steps: 10,
-            displacement: -0.05,
-        }],
+        segments: vec![Segment::linear(1.0, 10, -0.05)],
     };
     let mut b = MechanismBuilder::new();
     b.node(1, 0.0, 0.0, true, true)

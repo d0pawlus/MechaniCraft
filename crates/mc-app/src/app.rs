@@ -6,7 +6,7 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use mc_edit::{Canvas, Editor, Sketch, Status, from_json};
 use mc_view::{Camera, Channel, Document, Imported, Playback, read_sam};
 
-use crate::files::{self, FileEvent, Inbox};
+use crate::files::{self, FileEvent, Inbox, Wanted};
 
 /// Bundled example, shown at start so the web build has something to play.
 const DEMO_NAME: &str = "slider-crank (demo)";
@@ -37,7 +37,7 @@ pub(crate) enum Mode {
 /// next frame: a field being typed in takes its value only when it loses the
 /// focus, which can be later in the frame of the click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Command {
+pub(crate) enum Command {
     New,
     Open,
     Demo,
@@ -45,6 +45,8 @@ enum Command {
         choose_name: bool,
     },
     Show(Mode),
+    /// Choose a file for something inside the project.
+    Load(Wanted),
     #[cfg(not(target_arch = "wasm32"))]
     Quit,
 }
@@ -279,7 +281,7 @@ impl ViewerApp {
         }
     }
 
-    fn queue(&mut self, command: Command, ctx: &egui::Context) {
+    pub(crate) fn queue(&mut self, command: Command, ctx: &egui::Context) {
         self.command = Some(command);
         ctx.request_repaint();
     }
@@ -288,8 +290,9 @@ impl ViewerApp {
         match command {
             Command::New => self.request(Action::New, ctx),
             Command::Demo => self.request(Action::Demo, ctx),
-            Command::Open => files::pick_file(&self.inbox, ctx),
-            Command::Save { choose_name } => self.save(choose_name),
+            Command::Open => files::pick_file(&self.inbox, ctx, Wanted::Project),
+            Command::Load(what) => files::pick_file(&self.inbox, ctx, what),
+            Command::Save { choose_name } => self.save(choose_name, ctx),
             Command::Show(mode) => self.set_mode(mode),
             // Comes back as a close request, which asks about unsaved changes.
             #[cfg(not(target_arch = "wasm32"))]
@@ -297,10 +300,10 @@ impl ViewerApp {
         }
     }
 
-    fn save(&mut self, choose_name: bool) {
+    fn save(&mut self, choose_name: bool, ctx: &egui::Context) {
         self.canvas.cancel();
         let target = self.path.as_deref().filter(|_| !choose_name);
-        files::save(&self.inbox, target, &self.name, self.editor.sketch());
+        files::save(&self.inbox, ctx, target, &self.name, self.editor.sketch());
     }
 
     // --- frame ----------------------------------------------------------------
@@ -311,11 +314,14 @@ impl ViewerApp {
         if ctx.current_pass_index() > 0 {
             return;
         }
+        // A file dialog belongs to the project it was opened for, so nothing
+        // may replace that project meanwhile.
+        let busy = self.inbox.is_waiting();
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if !dropped.is_empty() {
+        if !dropped.is_empty() && !busy {
             files::receive_dropped(&self.inbox, ctx, dropped);
         }
-        if self.pending.is_none() {
+        if self.pending.is_none() && !busy {
             if let Some(command) = self.command.take() {
                 self.execute(command, ctx);
             }
@@ -357,9 +363,23 @@ impl ViewerApp {
                     self.editor.mark_saved(*sketch);
                     self.error = None;
                 }
+                FileEvent::Loaded { what, name, bytes } => self.load_part(what, &name, &bytes),
                 FileEvent::Failed(err) => self.error = Some(err),
             }
         }
+    }
+
+    /// Uses a file inside the open project.
+    fn load_part(&mut self, what: Wanted, name: &str, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        let result = match what {
+            Wanted::Motion { element, part } => {
+                self.editor.apply(|s| s.load_motion(element, part, &text))
+            }
+            // Arrives as `FileEvent::Opened`.
+            Wanted::Project => Ok(()),
+        };
+        self.error = result.err().map(|e| format!("{name}: {e}"));
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -374,7 +394,7 @@ impl ViewerApp {
             self.queue(Command::Quit, ctx);
         }
         if pressed(&OPEN) {
-            files::pick_file(&self.inbox, ctx);
+            files::pick_file(&self.inbox, ctx, Wanted::Project);
         }
         // Text fields have their own undo and delete.
         if self.mode != Mode::Edit || ctx.egui_wants_keyboard_input() {
@@ -420,6 +440,9 @@ impl ViewerApp {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
+        if self.inbox.is_waiting() {
+            ui.disable();
+        }
         egui::Panel::left("controls")
             .default_size(PANEL_WIDTH)
             .show(ui, |ui| {

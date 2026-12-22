@@ -3,10 +3,7 @@
 use std::hash::Hash;
 
 use eframe::egui::{self, CursorIcon, DragValue, PointerButton, Sense, Stroke};
-use mc_edit::{
-    DriveKind, EditError, Gravity, LinkShape, MAX_STEPS, MergeKey, Selection, Sketch, Snap, Status,
-    Step, Tool,
-};
+use mc_edit::{EditError, Gravity, LinkShape, MergeKey, Selection, Sketch, Snap, Status, Tool};
 use mc_view::{Bounds, Camera};
 
 use crate::app::ViewerApp;
@@ -99,13 +96,17 @@ impl ViewerApp {
         };
     }
 
-    fn edit(&mut self, f: impl FnOnce(&mut Sketch) -> Result<(), EditError>) {
+    pub(crate) fn edit(&mut self, f: impl FnOnce(&mut Sketch) -> Result<(), EditError>) {
         let result = self.editor.apply(f);
         self.report(result);
     }
 
     /// Edit from a value that can be dragged: one undo step per drag.
-    fn edit_value(&mut self, key: MergeKey, f: impl FnOnce(&mut Sketch) -> Result<(), EditError>) {
+    pub(crate) fn edit_value(
+        &mut self,
+        key: MergeKey,
+        f: impl FnOnce(&mut Sketch) -> Result<(), EditError>,
+    ) {
         let result = self.editor.apply_merged(key, f);
         self.report(result);
     }
@@ -184,45 +185,6 @@ impl ViewerApp {
         ui.separator();
         self.drive_panel(ui, nr);
         self.delete_button(ui);
-    }
-
-    fn drive_panel(&mut self, ui: &mut egui::Ui, nr: u32) {
-        let Some(drive) = self.editor.sketch().drive_of(nr) else {
-            if ui.button("Add drive").clicked() {
-                self.edit(|s| s.add_drive(nr).map(|_| ()));
-            }
-            return;
-        };
-        let motion = self
-            .editor
-            .sketch()
-            .inputs
-            .iter()
-            .find(|i| i.element == drive.element)
-            .map(|i| i.motion.clone())
-            .unwrap_or_default();
-        ui.strong("Drive");
-        let parts = motion.len();
-        for (i, step) in motion.into_iter().enumerate() {
-            let changed = ui
-                .push_id(i, |ui| {
-                    if parts > 1 {
-                        ui.label(format!("Part {}", i + 1));
-                    }
-                    motion_step(ui, drive.kind, step)
-                })
-                .inner;
-            if let Some(step) = changed {
-                let part = u32::try_from(i).unwrap_or(u32::MAX);
-                self.edit_value(("motion", part), |s| s.set_step(drive.element, i, step));
-            }
-        }
-        if self.editor.sketch().inputs.len() > 1 {
-            ui.weak("Duration and steps are shared by all drives.");
-        }
-        if ui.button("Remove drive").clicked() {
-            self.edit(|s| s.remove_drive(nr));
-        }
     }
 
     fn project_panel(&mut self, ui: &mut egui::Ui) {
@@ -427,30 +389,11 @@ fn joint_of(sketch: &Sketch, nr: u32) -> Option<[f64; 2]> {
     })
 }
 
-/// Fields of one motion part; returns the new values when one changed.
-fn motion_step(ui: &mut egui::Ui, kind: DriveKind, step: Step) -> Option<Step> {
-    let travel = match kind {
-        DriveKind::Rotation => {
-            number(ui, "Turn", step.travel.to_degrees(), 1.0, "°").map(f64::to_radians)
-        }
-        DriveKind::Length => number(ui, "Stroke", step.travel, 0.001, " m"),
-    };
-    let duration = number(ui, "Duration", step.duration, 0.01, " s");
-    let steps = number(ui, "Steps", f64::from(step.steps), 1.0, "")
-        // In range after the clamp, so the cast is exact.
-        .map(|n| n.round().clamp(1.0, f64::from(MAX_STEPS)) as u32);
-    (travel.is_some() || duration.is_some() || steps.is_some()).then(|| Step {
-        travel: travel.unwrap_or(step.travel),
-        duration: duration.unwrap_or(step.duration),
-        steps: steps.unwrap_or(step.steps),
-    })
-}
-
 /// Labelled number that can be dragged or typed; returns a changed value.
 ///
 /// Typing takes effect when the field is left. Merely entering and leaving a
 /// field does not change the value, although it shows fewer digits than stored.
-fn number(
+pub(crate) fn number(
     ui: &mut egui::Ui,
     label: impl Into<String> + Hash,
     value: f64,
@@ -473,7 +416,7 @@ fn number(
 }
 
 /// Shortest decimal notation with at most [`DECIMALS`] decimals.
-fn decimal(v: f64) -> String {
+pub(crate) fn decimal(v: f64) -> String {
     let text = format!("{v:.DECIMALS$}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()

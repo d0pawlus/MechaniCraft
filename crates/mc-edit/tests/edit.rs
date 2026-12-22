@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 use approx::assert_abs_diff_eq;
 use mc_core::analyze;
 use mc_edit::{
-    Canvas, Coupling, DriveKind, EditError, Editor, End, Force, ForceBy, FormatError, Gravity,
+    Canvas, Coupling, DriveKind, EditError, Editor, End, Force, ForceBy, FormatError, Gravity, Law,
     LinkShape, MAX_PARTS, MAX_STEPS, Selection, Sketch, Snap, Status, Step, Tool, from_json,
     to_json,
 };
@@ -184,18 +184,7 @@ fn second_drive_takes_the_time_grid_of_the_first() {
     s.set_support(1, true, true).unwrap();
     s.set_support(3, true, true).unwrap();
     let first = s.add_drive(1).unwrap();
-    s.inputs[0].motion = vec![
-        Step {
-            duration: 1.0,
-            steps: 10,
-            travel: 1.0,
-        },
-        Step {
-            duration: 3.0,
-            steps: 7,
-            travel: -1.0,
-        },
-    ];
+    s.inputs[0].motion = vec![Step::linear(1.0, 10, 1.0), Step::linear(3.0, 7, -1.0)];
     s.add_drive(2).unwrap();
     assert_eq!(s.status(), Status::Ready);
     let second = &s.inputs[1].motion;
@@ -203,12 +192,8 @@ fn second_drive_takes_the_time_grid_of_the_first() {
     assert_abs_diff_eq!(second[0].travel, TAU / 4.0, epsilon = 1e-12);
 
     // Timing is shared, travel is not.
-    let step = Step {
-        duration: 2.0,
-        steps: 20,
-        travel: 0.5,
-    };
-    s.set_step(first.element, 0, step).unwrap();
+    let step = Step::linear(2.0, 20, 0.5);
+    s.set_step(first.element, 0, step.clone()).unwrap();
     assert_eq!(s.inputs[0].motion[0], step);
     assert_eq!(s.inputs[1].motion[0].steps, 20);
     assert_abs_diff_eq!(s.inputs[1].motion[0].travel, TAU / 4.0, epsilon = 1e-12);
@@ -418,8 +403,8 @@ fn bad_files_give_specific_errors() {
     ));
     // A newer file is recognised even though its body is unknown.
     assert!(matches!(
-        error(r#"{"format":"mechanicraft","version":2,"scene":[]}"#),
-        FormatError::TooNew { found: 2 }
+        error(r#"{"format":"mechanicraft","version":99,"scene":[]}"#),
+        FormatError::TooNew { found: 99 }
     ));
     assert!(matches!(
         error(&good[..good.len() / 2]),
@@ -572,14 +557,166 @@ fn step_limit_covers_the_whole_motion() {
     let mut sketch = demo();
     let part = Step {
         steps: MAX_STEPS / 2,
-        ..sketch.inputs[0].motion[0]
+        ..sketch.inputs[0].motion[0].clone()
     };
     let element = sketch.inputs[0].element;
-    sketch.inputs[0].motion = vec![part; 2];
+    sketch.inputs[0].motion = vec![part.clone(); 2];
     assert!(sketch.compile().is_ok());
-    sketch.inputs[0].motion = vec![part; 3];
+    sketch.inputs[0].motion = vec![part.clone(); 3];
     assert_eq!(sketch.compile(), Err(EditError::BadMotion(element)));
 
     sketch.inputs[0].motion = vec![Step { steps: 1, ..part }; MAX_PARTS + 1];
     assert_eq!(sketch.compile(), Err(EditError::BadMotion(element)));
+}
+
+// --- motion laws -------------------------------------------------------------
+
+/// Four-bar with a second drive on a link of its own.
+fn two_drives() -> (Sketch, [u32; 2]) {
+    let mut s = driven_four_bar();
+    let extra = s
+        .add_link(
+            LinkShape::Beam,
+            End::Point([1.0, 0.0]),
+            End::Point([1.0, 0.1]),
+        )
+        .unwrap();
+    let ground = s.link(extra).unwrap().nodes[0];
+    s.set_support(ground, true, true).unwrap();
+    s.add_drive(extra).unwrap();
+    let elements = [s.inputs[0].element, s.inputs[1].element];
+    (s, elements)
+}
+
+#[test]
+fn drives_with_different_laws_run_on_one_grid() {
+    let (mut s, [first, second]) = two_drives();
+    let step = |law| Step {
+        law,
+        ..Step::linear(2.0, 50, 1.5)
+    };
+    s.set_step(first, 0, step(Law::Cycloidal)).unwrap();
+    s.set_step(second, 0, step(Law::Trapezoidal { ramp: 0.2 }))
+        .unwrap();
+    assert_eq!(s.inputs[0].motion[0].law, Law::Cycloidal);
+    assert_eq!(s.status(), Status::Ready);
+    let mech = s.compile().unwrap().mechanism;
+    let traj = analyze(&mech).unwrap();
+    assert!(traj.failure.is_none());
+    let mid = &traj.states[25];
+    for input in &mech.inputs {
+        assert_abs_diff_eq!(input.law.eval(mid.t).0, 0.75, epsilon = 1e-12);
+    }
+}
+
+#[test]
+fn a_new_drive_does_not_copy_the_curve_of_another() {
+    let mut s = driven_four_bar();
+    let element = s.inputs[0].element;
+    s.load_motion(element, 0, "0 0\n1 2\n4 0").unwrap();
+    let slider = s
+        .add_link(
+            LinkShape::Slider,
+            End::Point([1.0, 0.0]),
+            End::Point([1.0, 0.1]),
+        )
+        .unwrap();
+    s.add_drive(slider).unwrap();
+    assert_eq!(s.inputs[1].motion[0].law, Law::Linear);
+    assert_abs_diff_eq!(s.inputs[1].motion[0].duration, 4.0, epsilon = 0.0);
+}
+
+#[test]
+fn parts_are_added_and_removed_for_all_drives() {
+    let (mut s, [first, _]) = two_drives();
+    s.add_part().unwrap();
+    s.set_step(first, 1, Step::linear(0.5, 5, -1.0)).unwrap();
+    assert_eq!(s.status(), Status::Ready);
+    assert_eq!(s.inputs[1].motion[1], Step::linear(0.5, 5, 0.0));
+
+    s.remove_part(0).unwrap();
+    assert_eq!(s.inputs[0].motion, [Step::linear(0.5, 5, -1.0)]);
+    assert_eq!(s.status(), Status::Ready);
+    assert_eq!(s.remove_part(0), Err(EditError::LastPart));
+
+    // The same grid, divided differently.
+    s.inputs[1].motion = vec![Step::linear(0.25, 1, 0.0), Step::linear(0.25, 4, 0.0)];
+    assert_eq!(s.add_part(), Err(EditError::UnevenParts));
+    assert_eq!(s.remove_part(0), Err(EditError::UnevenParts));
+}
+
+#[test]
+fn motion_file_sets_the_course_and_duration() {
+    let (mut s, [first, _]) = two_drives();
+    s.load_motion(first, 0, "t u v a\n1 0.5 0 0\n1.5 0.7 1 0\n3 1 0 0\n")
+        .unwrap();
+    assert_abs_diff_eq!(s.inputs[1].motion[0].duration, 2.0, epsilon = 0.0);
+    let mech = s.compile().unwrap().mechanism;
+    let (u, v, _) = mech.inputs[0].law.eval(0.5);
+    assert_abs_diff_eq!(u, 0.2, epsilon = 1e-12);
+    assert_abs_diff_eq!(v, 1.0, epsilon = 1e-12);
+
+    let before = s.clone();
+    let err = s.load_motion(first, 0, "0 0\n1 x").unwrap_err();
+    assert!(err.to_string().contains("line 2"), "{err}");
+    assert_eq!(s, before);
+}
+
+#[test]
+fn laws_survive_a_file_and_bad_ones_are_rejected() {
+    let (mut s, [first, second]) = two_drives();
+    let laws = [
+        Law::Harmonic,
+        Law::Polynomial,
+        Law::Trapezoidal { ramp: 0.25 },
+        Law::Spline(vec![[0.0, 0.0], [0.3, 1.0], [1.0, 0.5]]),
+        Law::Table(vec![[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]]),
+    ];
+    for law in laws {
+        let step = Step {
+            law,
+            ..Step::linear(1.0, 10, 1.0)
+        };
+        s.set_step(first, 0, step.clone()).unwrap();
+        s.set_step(second, 0, step).unwrap();
+        assert_eq!(from_json(to_json(&s).as_bytes()).unwrap(), s);
+        assert_eq!(Sketch::from_project(&s.compile().unwrap()).inputs, s.inputs);
+    }
+    let bad = Step {
+        law: Law::Spline(vec![[0.0, 0.0], [0.0, 1.0]]),
+        ..Step::linear(1.0, 10, 1.0)
+    };
+    s.set_step(first, 0, bad).unwrap();
+    assert!(matches!(
+        s.compile(),
+        Err(EditError::BadCurve { element, .. }) if element == first
+    ));
+}
+
+/// A file of phase 4, written by hand in the layout of version 1.
+#[test]
+fn version_1_files_stay_readable() {
+    let text = r#"{
+      "format": "mechanicraft", "version": 1,
+      "project": {
+        "nodes": [
+          {"nr": 1, "x": 0, "y": 0, "fix_x": true, "fix_y": true, "mass": 0},
+          {"nr": 2, "x": 0.1, "y": 0, "fix_x": false, "fix_y": false, "mass": 2}
+        ],
+        "angles": [
+          {"nr": 1001, "value": 0, "fixed": false},
+          {"nr": 1002, "value": 0, "fixed": false},
+          {"nr": 1003, "value": 0, "fixed": true}
+        ],
+        "links": [{"nr": 1, "shape": "beam", "nodes": [1, 2],
+          "angles": [1001, 1002], "mass": 1, "cog": 0.5, "inertia": 0}],
+        "couplings": [{"nr": 2, "motor": true, "angles": [1003, 1001], "fixed": false}],
+        "inputs": [{"element": 2, "motion": [{"duration": 1, "steps": 12, "travel": 3.5}]}],
+        "gravity": {"value": 9.81, "angle": -1.5},
+        "forces": [{"node": 2, "by": {"node_x": 2}, "rows": [[0, 1, 0]]}]
+      }
+    }"#;
+    let s = from_json(text.as_bytes()).unwrap();
+    assert_eq!(s.inputs[0].motion, [Step::linear(1.0, 12, 3.5)]);
+    assert_eq!(s.status(), Status::Ready);
 }

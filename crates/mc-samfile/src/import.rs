@@ -208,8 +208,7 @@ fn read_inputs(tree: &SamTree, builder: &mut MechanismBuilder) -> Result<(), Sam
                 0
             };
             let segment = read_linear(curve, max_steps)?;
-            let Segment::Linear { steps, .. } = segment;
-            steps_left -= steps;
+            steps_left -= segment.steps;
             segments.push(segment);
         }
         if segments.is_empty() {
@@ -241,11 +240,7 @@ fn read_linear(curve: &SamNode, max_steps: u32) -> Result<Segment, SamError> {
     if !displacement.is_finite() {
         return Err(bad("MOTION"));
     }
-    Ok(Segment::Linear {
-        duration,
-        steps,
-        displacement,
-    })
+    Ok(Segment::linear(duration, steps, displacement))
 }
 
 fn read_loads(tree: &SamTree) -> Result<Loads, ImportError> {

@@ -36,7 +36,6 @@ Odłożone uwagi z review fazy 2 (kinetostatyka). Poprawki wykonane w trakcie fa
 
 Uwagi z review podglądu, odłożone.
 
-- `crates/mc-app/src/files.rs`, `pick_file` (desktop): blokujące `rfd::FileDialog` wewnątrz `ui()`. Na Linuksie (xdg-portal) okno przestaje się odświeżać, dopóki dialog jest otwarty. Użyć `AsyncFileDialog` na wątku i oddawać wynik przez `Inbox`.
 - `crates/mc-app/src/view_ui.rs`, `plot`, i `canvas::paint`: próbki kanału i tor węzła są liczone i alokowane w każdej klatce. Zapamiętać je dla pary (dokument, kanał lub węzeł). Bounds są już liczone raz przy wczytaniu.
 - Lista kanałów w rozwijanym menu jest długa (każda współrzędna razy trzy pochodne). Pogrupować (węzły, kąty, siły) albo dodać filtr.
 - Kryterium fazy (`SLCR.SAM` z animacją i wykresem x(t)) trzeba sprawdzić na Windows z przykładami SAM. Droga `trunk serve` nie była uruchamiana.
@@ -48,9 +47,12 @@ Uwagi z review podglądu, odłożone.
 - Scalanie dwóch istniejących węzłów (upuszczenie węzła na węzeł).
 - Edycja tablic sił. Są zachowywane przy edycji i zapisie, panel węzła podaje tylko ich liczbę.
 - Zmiana długości i kąta członu przez wpisanie wartości. Dziś są tylko do odczytu, zmienia je przesunięcie węzła.
-- `crates/mc-app/src/files.rs`, `save` (desktop): okno zapisu blokuje tak samo jak `pick_file` (uwaga z fazy 3).
 - Zamykanie okna z niezapisanymi zmianami (`CancelClose`) nie ma testu automatycznego;
   sprawdzone ręcznie na macOS (czerwony przycisk i Cmd+Q).
 - macOS: domyślne menu winit jest wyłączone, bo jego „Quit” omija pytanie o zapis. Nie ma więc
   Cmd+H, a „Zakończ” z Docka i wylogowanie nadal zamykają bez pytania. Potrzebne własne menu
   i `applicationShouldTerminate`.
+
+## Faza 5
+
+- Import z `.SAM`: `CSINQ`, `CMOTIONFILE` i nowe elementy. Nazwy kluczy trzeba ustalić na przykładach SAM (Windows).

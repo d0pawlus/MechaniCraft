@@ -16,6 +16,6 @@ pub use editor::{Editor, MergeKey};
 pub use format::{FormatError, from_json, to_json};
 pub use ops::{Drive, DriveKind, End};
 pub use sketch::{
-    Angle, Coupling, EditError, Force, ForceBy, Gravity, Input, Link, LinkShape, MAX_PARTS,
+    Angle, Coupling, EditError, Force, ForceBy, Gravity, Input, Law, Link, LinkShape, MAX_PARTS,
     MAX_STEPS, Node, Sketch, Status, Step,
 };

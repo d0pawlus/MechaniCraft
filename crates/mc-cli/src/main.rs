@@ -149,14 +149,14 @@ fn analyze_command(
         );
         code = ExitCode::from(EXIT_PARTIAL);
     }
-    if let Some(ft) = &force_traj {
-        if let Some(err) = &ft.failure {
-            eprintln!(
-                "mcraft: kinetostatics incomplete after {} steps: {err}",
-                ft.states.len()
-            );
-            code = ExitCode::from(EXIT_PARTIAL);
-        }
+    if let Some(ft) = &force_traj
+        && let Some(err) = &ft.failure
+    {
+        eprintln!(
+            "mcraft: kinetostatics incomplete after {} steps: {err}",
+            ft.states.len()
+        );
+        code = ExitCode::from(EXIT_PARTIAL);
     }
     Ok(code)
 }

@@ -222,11 +222,7 @@ mod tests {
             .input(
                 1,
                 InputLaw {
-                    segments: vec![Segment::Linear {
-                        duration: 1.0,
-                        steps: 4,
-                        displacement,
-                    }],
+                    segments: vec![Segment::linear(1.0, 4, displacement)],
                 },
             );
         b.build().unwrap()
