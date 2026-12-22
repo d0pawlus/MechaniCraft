@@ -55,7 +55,7 @@ pub struct Snap {
 
 impl Snap {
     /// Nearest grid point.
-    fn to_grid(self, p: [f64; 2]) -> [f64; 2] {
+    pub fn to_grid(self, p: [f64; 2]) -> [f64; 2] {
         match self.grid {
             Some(g) if g > 0.0 => p.map(|v| {
                 // Rounded to a nanometre: 7 * 0.05 is 0.35000000000000003.

@@ -1348,11 +1348,13 @@ dependencies = [
  "js-sys",
  "mc-edit",
  "mc-kineto",
+ "mc-opt",
  "mc-view",
  "pollster 0.4.0",
  "rfd",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
  "winit",
 ]
 

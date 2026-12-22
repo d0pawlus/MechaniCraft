@@ -7,7 +7,7 @@ use mc_edit::{
     Between, DraftKind, EditError, Gravity, LinkShape, MergeKey, Mesh, Selection, Sketch, Snap,
     Status, Tool,
 };
-use mc_view::{BeltKind, Bounds, Camera};
+use mc_view::{BeltKind, Bounds, Camera, ViewTransform};
 
 use crate::app::ViewerApp;
 use crate::canvas::{self, Symbol, WheelMark, to_model, to_pos};
@@ -280,6 +280,30 @@ impl ViewerApp {
     }
 
     fn drawing(&mut self, ui: &mut egui::Ui) {
+        let drawing = self.begin_drawing(ui);
+        self.pointer(ui, &drawing);
+        let accent = ui.visuals().hyperlink_color;
+        let (painter, pos) = (&drawing.painter, |p| drawing.to_pos(p));
+        let sketch = self.editor.sketch();
+        if let Some((kind, [a, b])) = self.canvas.draft(sketch) {
+            let (a, b, color) = (pos(a), pos(b), accent.gamma_multiply(0.6));
+            match kind {
+                DraftKind::Link(shape) => {
+                    painter.line_segment([a, b], Stroke::new(canvas::link_width(shape), color));
+                }
+                DraftKind::Spring => canvas::paint_connector(painter, a, b, Symbol::Spring, color),
+                DraftKind::Gear | DraftKind::Track => {
+                    painter.line_segment([a, b], Stroke::new(1.5, color));
+                }
+            }
+        }
+        let selected = self.canvas.selection(sketch);
+        let color = ui.visuals().strong_text_color();
+        paint_sketch(ui, painter, sketch, selected, color, pos);
+    }
+
+    /// Area with a grid that can be zoomed and moved.
+    pub(crate) fn begin_drawing(&mut self, ui: &mut egui::Ui) -> Drawing {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         #[cfg(test)]
@@ -299,20 +323,21 @@ impl ViewerApp {
                 2.0 * canvas::MARGIN,
             )
         });
-
         self.move_view(ui, &response, &mut camera);
-        let spacing = camera.grid_spacing(GRID_PIXELS);
-        let snap = Snap {
-            radius: HIT_RADIUS / camera.scale,
-            grid: self.snap_to_grid.then_some(spacing),
-        };
-        let vt = camera.transform(origin, size);
-        self.pointer(ui, &response, |p| to_model(&vt, p), snap);
         self.camera = Some(camera);
-
+        let spacing = camera.grid_spacing(GRID_PIXELS);
+        let transform = camera.transform(origin, size);
         let color = ui.visuals().weak_text_color();
-        canvas::paint_grid(&painter, &vt, rect, spacing, color);
-        self.paint_sketch(ui, &painter, |p| to_pos(&vt, p));
+        canvas::paint_grid(&painter, &transform, rect, spacing, color);
+        Drawing {
+            response,
+            painter,
+            transform,
+            snap: Snap {
+                radius: HIT_RADIUS / camera.scale,
+                grid: self.snap_to_grid.then_some(spacing),
+            },
+        }
     }
 
     /// Zoom with the wheel or a pinch, move by dragging.
@@ -334,13 +359,9 @@ impl ViewerApp {
     }
 
     /// Passes clicks and primary drags to the active tool.
-    fn pointer(
-        &mut self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        model: impl Fn(egui::Pos2) -> [f64; 2],
-        snap: Snap,
-    ) {
+    fn pointer(&mut self, ui: &egui::Ui, drawing: &Drawing) {
+        let (response, snap) = (&drawing.response, drawing.snap);
+        let model = |p| drawing.to_model(p);
         let button = PointerButton::Primary;
         if response.drag_started_by(button)
             // Where the button went down, not where the drag was recognised.
@@ -348,7 +369,7 @@ impl ViewerApp {
         {
             self.panning = !self.canvas.press(&self.editor, model(start), snap);
         }
-        if let Some(pos) = response.interact_pointer_pos().map(&model) {
+        if let Some(pos) = response.interact_pointer_pos().map(model) {
             if response.drag_stopped_by(button) {
                 let result = self.canvas.release(&mut self.editor, pos, snap);
                 self.report(result);
@@ -373,113 +394,118 @@ impl ViewerApp {
             });
         }
     }
+}
 
-    fn paint_sketch(
-        &self,
-        ui: &egui::Ui,
-        painter: &egui::Painter,
-        pos: impl Fn([f64; 2]) -> egui::Pos2,
-    ) {
-        let visuals = ui.visuals();
-        let (fg, faint) = (visuals.strong_text_color(), visuals.weak_text_color());
-        let accent = visuals.hyperlink_color;
-        let sketch = self.editor.sketch();
-        let selected = self.canvas.selection(sketch);
+/// The area in which a mechanism is drawn.
+pub(crate) struct Drawing {
+    pub response: egui::Response,
+    pub painter: egui::Painter,
+    pub snap: Snap,
+    transform: ViewTransform,
+}
 
-        for track in &sketch.tracks {
-            let active = selected == Some(Selection::Track(track.nr));
-            let color = if active { accent } else { faint };
-            let curve = sketch.track_curve(track.nr).into_iter();
-            canvas::paint_track(painter, curve.map(&pos), color);
-            if active {
-                for p in sketch.track_points(track.nr) {
-                    let handle = egui::Rect::from_center_size(pos(p), egui::Vec2::splat(8.0));
-                    painter.rect_filled(handle, 1.0, accent);
-                }
+impl Drawing {
+    pub fn to_pos(&self, p: [f64; 2]) -> egui::Pos2 {
+        to_pos(&self.transform, p)
+    }
+
+    pub fn to_model(&self, p: egui::Pos2) -> [f64; 2] {
+        to_model(&self.transform, p)
+    }
+}
+
+/// Paints `sketch` with links and nodes in color `fg`.
+pub(crate) fn paint_sketch(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    sketch: &Sketch,
+    selected: Option<Selection>,
+    fg: egui::Color32,
+    pos: impl Fn([f64; 2]) -> egui::Pos2,
+) {
+    let visuals = ui.visuals();
+    let (faint, accent) = (visuals.weak_text_color(), visuals.hyperlink_color);
+    for track in &sketch.tracks {
+        let active = selected == Some(Selection::Track(track.nr));
+        let color = if active { accent } else { faint };
+        let curve = sketch.track_curve(track.nr).into_iter();
+        canvas::paint_track(painter, curve.map(&pos), color);
+        if active {
+            for p in sketch.track_points(track.nr) {
+                let handle = egui::Rect::from_center_size(pos(p), egui::Vec2::splat(8.0));
+                painter.rect_filled(handle, 1.0, accent);
             }
         }
-        for link in &sketch.links {
-            let Some([a, b]) = sketch.link_ends(link.nr) else {
-                continue;
-            };
-            let (a, b) = (pos(a), pos(b));
-            let color = if selected == Some(Selection::Link(link.nr)) {
-                accent
-            } else {
-                fg
-            };
-            painter.line_segment([a, b], Stroke::new(canvas::link_width(link.shape), color));
-        }
-        for c in &sketch.connectors {
-            let color = if selected == Some(Selection::Connector(c.nr)) {
-                accent
-            } else {
-                faint
-            };
-            match (c.between, sketch.connector_ends(c.nr)) {
-                (_, Some([a, b])) => {
-                    canvas::paint_connector(painter, pos(a), pos(b), (&c.law).into(), color);
-                }
-                (Between::Angles(angles), None) => {
-                    if let Some(p) = joint_of(sketch, angles) {
-                        painter.circle_stroke(pos(p), ROTARY_RADIUS, Stroke::new(2.0, color));
-                    }
-                }
-                _ => {}
+    }
+    for link in &sketch.links {
+        let Some([a, b]) = sketch.link_ends(link.nr) else {
+            continue;
+        };
+        let (a, b) = (pos(a), pos(b));
+        let color = if selected == Some(Selection::Link(link.nr)) {
+            accent
+        } else {
+            fg
+        };
+        painter.line_segment([a, b], Stroke::new(canvas::link_width(link.shape), color));
+    }
+    for c in &sketch.connectors {
+        let color = if selected == Some(Selection::Connector(c.nr)) {
+            accent
+        } else {
+            faint
+        };
+        match (c.between, sketch.connector_ends(c.nr)) {
+            (_, Some([a, b])) => {
+                canvas::paint_connector(painter, pos(a), pos(b), (&c.law).into(), color);
             }
-        }
-        for gear in &sketch.gears {
-            let color = if selected == Some(Selection::Gear(gear.nr)) {
-                accent
-            } else {
-                faint
-            };
-            let circles = sketch.gear_circles(gear.nr).into_iter();
-            let marks = circles.map(|(c, r)| WheelMark {
-                center: pos(c),
-                radius: pos([c[0] + r, c[1]]).x - pos(c).x,
-                turned: 0.0,
-            });
-            let belt = match gear.mesh {
-                Mesh::Belt { crossed: true, .. } => Some(BeltKind::Crossed),
-                Mesh::Belt { .. } => Some(BeltKind::Open),
-                Mesh::Gear { .. } | Mesh::Rack { .. } => None,
-            };
-            canvas::paint_gear(painter, &marks.collect::<Vec<_>>(), belt, color);
-        }
-        for input in &sketch.inputs {
-            let positive = input.motion.iter().map(|s| s.travel).sum::<f64>() >= 0.0;
-            if let Some([a, b]) = sketch.link_ends(input.element) {
-                canvas::paint_length_drive(painter, pos(a), pos(b), positive, accent);
-                continue;
-            }
-            let coupling = sketch.couplings.iter().find(|c| c.nr == input.element);
-            if let Some(p) = coupling.and_then(|c| joint_of(sketch, c.angles)) {
-                canvas::paint_rotary_drive(painter, pos(p), positive, accent);
-            }
-        }
-        if let Some((kind, [a, b])) = self.canvas.draft(sketch) {
-            let (a, b, color) = (pos(a), pos(b), accent.gamma_multiply(0.6));
-            match kind {
-                DraftKind::Link(shape) => {
-                    painter.line_segment([a, b], Stroke::new(canvas::link_width(shape), color));
-                }
-                DraftKind::Spring => canvas::paint_connector(painter, a, b, Symbol::Spring, color),
-                DraftKind::Gear | DraftKind::Track => {
-                    painter.line_segment([a, b], Stroke::new(1.5, color));
+            (Between::Angles(angles), None) => {
+                if let Some(p) = joint_of(sketch, angles) {
+                    painter.circle_stroke(pos(p), ROTARY_RADIUS, Stroke::new(2.0, color));
                 }
             }
+            _ => {}
         }
-        for node in &sketch.nodes {
-            let c = pos(node.pos());
-            canvas::paint_support(painter, (node.fix_x, node.fix_y), c, faint);
-            let (fill, line) = if selected == Some(Selection::Node(node.nr)) {
-                (accent, accent)
-            } else {
-                (visuals.panel_fill, fg)
-            };
-            canvas::paint_node(painter, c, fill, line);
+    }
+    for gear in &sketch.gears {
+        let color = if selected == Some(Selection::Gear(gear.nr)) {
+            accent
+        } else {
+            faint
+        };
+        let circles = sketch.gear_circles(gear.nr).into_iter();
+        let marks = circles.map(|(c, r)| WheelMark {
+            center: pos(c),
+            radius: pos([c[0] + r, c[1]]).x - pos(c).x,
+            turned: 0.0,
+        });
+        let belt = match gear.mesh {
+            Mesh::Belt { crossed: true, .. } => Some(BeltKind::Crossed),
+            Mesh::Belt { .. } => Some(BeltKind::Open),
+            Mesh::Gear { .. } | Mesh::Rack { .. } => None,
+        };
+        canvas::paint_gear(painter, &marks.collect::<Vec<_>>(), belt, color);
+    }
+    for input in &sketch.inputs {
+        let positive = input.motion.iter().map(|s| s.travel).sum::<f64>() >= 0.0;
+        if let Some([a, b]) = sketch.link_ends(input.element) {
+            canvas::paint_length_drive(painter, pos(a), pos(b), positive, accent);
+            continue;
         }
+        let coupling = sketch.couplings.iter().find(|c| c.nr == input.element);
+        if let Some(p) = coupling.and_then(|c| joint_of(sketch, c.angles)) {
+            canvas::paint_rotary_drive(painter, pos(p), positive, accent);
+        }
+    }
+    for node in &sketch.nodes {
+        let c = pos(node.pos());
+        canvas::paint_support(painter, (node.fix_x, node.fix_y), c, faint);
+        let (fill, line) = if selected == Some(Selection::Node(node.nr)) {
+            (accent, accent)
+        } else {
+            (visuals.panel_fill, fg)
+        };
+        canvas::paint_node(painter, c, fill, line);
     }
 }
 
@@ -524,6 +550,16 @@ pub(crate) fn decimal(v: f64) -> String {
     if text == "-0" { "0" } else { text }.to_owned()
 }
 
+/// Shortest notation with at most five significant digits.
+pub(crate) fn short(v: f64) -> String {
+    let rounded = format!("{v:.4e}").parse().unwrap_or(v);
+    if rounded == 0.0 || (1e-6..1e9).contains(&rounded.abs()) {
+        rounded.to_string()
+    } else {
+        format!("{rounded:e}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +571,19 @@ mod tests {
         assert_eq!(decimal(120.0), "120");
         assert_eq!(decimal(-1e-12), "0");
         assert_eq!(decimal(std::f64::consts::TAU.to_degrees()), "360");
+    }
+
+    #[test]
+    fn short_keeps_five_digits() {
+        for (v, text) in [
+            (0.0, "0"),
+            (0.123_456_7, "0.12346"),
+            (-12_345.678, "-12346"),
+            (1.0 / 3e9, "3.3333e-10"),
+            (2.0, "2"),
+            (1e-300, "1e-300"),
+        ] {
+            assert_eq!(short(v), text);
+        }
     }
 }

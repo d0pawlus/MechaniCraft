@@ -23,6 +23,16 @@ impl Parameter {
     }
 }
 
+/// Named like the plot of the coordinate.
+impl std::fmt::Display for Parameter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NodeX(nr) => write!(f, "x{nr}"),
+            Self::NodeY(nr) => write!(f, "y{nr}"),
+        }
+    }
+}
+
 /// Dimension that may take any value from `min` to `max`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

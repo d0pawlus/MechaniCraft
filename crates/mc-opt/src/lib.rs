@@ -9,5 +9,5 @@ mod problem;
 mod search;
 
 pub use optimizer::Optimizer;
-pub use problem::{Problem, ProblemError, path_deviation};
+pub use problem::{Problem, ProblemError, node_path, path_deviation};
 pub use search::{Method, Score, Search};
