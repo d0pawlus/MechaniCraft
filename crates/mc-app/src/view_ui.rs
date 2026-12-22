@@ -2,9 +2,9 @@
 
 use eframe::egui;
 use egui_plot::{Line, Plot, VLine};
-use mc_view::{Channel, Document, Formula, Playback};
+use mc_view::{Camera, Channel, Document, Formula, Playback};
 
-use crate::app::{Command, Mode, ViewerApp};
+use crate::app::{Command, Curves, Mode, ViewerApp};
 use crate::canvas;
 use crate::files::Export;
 use crate::table_ui::formula_field;
@@ -33,6 +33,7 @@ impl ViewerApp {
         let formulas = &self.editor.sketch().formulas;
         plot_picker(ui, doc, formulas, &mut self.channel, &mut self.formula);
         path_picker(ui, doc, &mut self.path_node);
+        curve_pickers(ui, doc, self.path_node.is_some(), &mut self.curves);
         ui.separator();
         self.formula_list(ui);
         ui.separator();
@@ -116,11 +117,32 @@ impl ViewerApp {
             .resizable(true)
             .default_size(PLOT_HEIGHT)
             .show(ui, |ui| self.plot(ui));
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            if let Some(doc) = &self.doc {
-                canvas::paint(ui, doc, &self.playback, self.path_node);
-            }
-        });
+        egui::CentralPanel::default_margins().show(ui, |ui| self.animation(ui));
+    }
+
+    /// The moving mechanism; can be zoomed and moved, a double click shows it
+    /// all again.
+    fn animation(&mut self, ui: &mut egui::Ui) {
+        let sense = egui::Sense::click_and_drag();
+        let (response, painter) = ui.allocate_painter(ui.available_size(), sense);
+        let (origin, size) = canvas::area(response.rect);
+        let bounds = self.doc.as_ref().and_then(Document::bounds);
+        let whole = Camera::fit(bounds, size, canvas::MARGIN);
+        let mut camera = self.view_camera.unwrap_or(whole);
+        self.panning = response.dragged_by(egui::PointerButton::Primary);
+        self.move_view(ui, &response, &mut camera);
+        if camera != whole {
+            self.view_camera = Some(camera);
+        }
+        if response.double_clicked() {
+            self.view_camera = None;
+        }
+        if let (Some(doc), Some(frame)) = (&self.doc, self.playback.frame()) {
+            let vt = camera.transform(origin, size);
+            let node = self.path_node;
+            canvas::paint_curves(ui, &painter, &vt, doc, frame, node, self.curves);
+            canvas::paint(ui, &painter, &vt, doc, frame, node);
+        }
     }
 
     fn plot(&mut self, ui: &mut egui::Ui) {
@@ -217,4 +239,34 @@ fn path_picker(ui: &mut egui::Ui, doc: &Document, node: &mut Option<u32>) {
                 ui.selectable_value(node, Some(n.nr), format!("node {}", n.nr));
             }
         });
+}
+
+/// Choice of curves, each in the color it is drawn in.
+fn curve_pickers(ui: &mut egui::Ui, doc: &Document, has_path: bool, curves: &mut Curves) {
+    let [velocity, evolute, fixed, moving] = canvas::curve_colors(ui.visuals());
+    let text = |text: &str, color| egui::RichText::new(text).color(color);
+    ui.add_enabled_ui(has_path, |ui| {
+        ui.checkbox(&mut curves.hodograph, text("Velocity", velocity))
+            .on_hover_text("Velocity of the node, and the curve of its tip (hodograph)");
+        ui.checkbox(&mut curves.evolute, text("Centres of curvature", evolute))
+            .on_hover_text("Evolute of the path");
+    });
+    let selected = curves
+        .centrodes
+        .map_or_else(|| "none".to_owned(), |nr| format!("link {nr}"));
+    egui::ComboBox::from_label("centrodes")
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut curves.centrodes, None, "none");
+            for l in &doc.scene.links {
+                let nr = l.element_nr;
+                ui.selectable_value(&mut curves.centrodes, Some(nr), format!("link {nr}"));
+            }
+        });
+    if curves.centrodes.is_some() {
+        ui.horizontal(|ui| {
+            ui.label(text("on the ground", fixed));
+            ui.label(text("on the link", moving));
+        });
+    }
 }

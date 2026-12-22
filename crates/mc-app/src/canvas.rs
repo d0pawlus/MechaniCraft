@@ -1,8 +1,10 @@
 //! Painting mechanisms: shared by the animation and the editor.
 
-use eframe::egui::{self, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use mc_edit::LinkShape;
-use mc_view::{BeltKind, Document, LinkKind, Playback, ViewTransform};
+use mc_view::{BeltKind, Document, LinkKind, ViewTransform};
+
+use crate::app::Curves;
 
 /// Empty border around the mechanism, in points.
 pub const MARGIN: f64 = 32.0;
@@ -197,25 +199,26 @@ pub fn area(rect: Rect) -> ([f64; 2], [f64; 2]) {
     )
 }
 
-/// Paints `doc` at the playback frame, with the path of `path_node`.
-pub fn paint(ui: &mut egui::Ui, doc: &Document, playback: &Playback, path_node: Option<u32>) {
-    let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
-    let (Some(bounds), Some(frame)) = (doc.bounds(), playback.frame()) else {
-        return;
-    };
-    let (origin, size) = area(response.rect);
-    let vt = ViewTransform::fit(bounds, origin, size, MARGIN);
+/// Paints `doc` in `frame`, with the path of `path_node`.
+pub fn paint(
+    ui: &egui::Ui,
+    painter: &Painter,
+    vt: &ViewTransform,
+    doc: &Document,
+    frame: usize,
+    path_node: Option<u32>,
+) {
     let visuals = ui.visuals();
     let fg = visuals.strong_text_color();
     let accent = visuals.selection.bg_fill;
 
     if let Some(nr) = path_node {
-        let points: Vec<Pos2> = doc
-            .node_path(nr)
-            .into_iter()
-            .map(|p| to_pos(&vt, p))
-            .collect();
-        painter.add(Shape::line(points, Stroke::new(PATH_WIDTH, accent)));
+        paint_curve(
+            painter,
+            vt,
+            &doc.node_path(nr),
+            Stroke::new(PATH_WIDTH, accent),
+        );
     }
     for seg in doc.link_segments(frame) {
         let shape = match seg.kind {
@@ -223,34 +226,103 @@ pub fn paint(ui: &mut egui::Ui, doc: &Document, playback: &Playback, path_node: 
             LinkKind::Slider => LinkShape::Slider,
         };
         painter.line_segment(
-            [to_pos(&vt, seg.p), to_pos(&vt, seg.q)],
+            [to_pos(vt, seg.p), to_pos(vt, seg.q)],
             Stroke::new(link_width(shape), fg),
         );
     }
     for (connector, [a, b]) in doc.connector_ends(frame) {
         let symbol = Symbol::from(&connector.law);
-        paint_connector(&painter, to_pos(&vt, a), to_pos(&vt, b), symbol, accent);
+        paint_connector(painter, to_pos(vt, a), to_pos(vt, b), symbol, accent);
     }
     for curve in doc.tracks(frame) {
-        paint_track(&painter, curve.into_iter().map(|p| to_pos(&vt, p)), accent);
+        paint_track(painter, curve.into_iter().map(|p| to_pos(vt, p)), accent);
     }
     for gear in doc.gears(frame) {
         let marks = gear.wheels.iter().map(|w| WheelMark {
-            center: to_pos(&vt, w.center),
-            radius: length_on_screen(&vt, w.radius),
+            center: to_pos(vt, w.center),
+            radius: length_on_screen(vt, w.radius),
             // A whole turn looks the same.
             turned: (w.turned % std::f64::consts::TAU) as f32,
         });
-        paint_gear(&painter, &marks.collect::<Vec<_>>(), gear.belt, accent);
+        paint_gear(painter, &marks.collect::<Vec<_>>(), gear.belt, accent);
     }
     for node in &doc.scene.nodes {
         let Some(p) = doc.node_position(frame, node.nr) else {
             continue;
         };
-        let center = to_pos(&vt, p);
+        let center = to_pos(vt, p);
         let fixed = (node.fixed_x, node.fixed_y);
-        paint_support(&painter, fixed, center, visuals.weak_text_color());
-        paint_node(&painter, center, visuals.panel_fill, fg);
+        paint_support(painter, fixed, center, visuals.weak_text_color());
+        paint_node(painter, center, visuals.panel_fill, fg);
+    }
+}
+
+fn paint_curve(painter: &Painter, vt: &ViewTransform, points: &[[f64; 2]], stroke: Stroke) {
+    let points = points.iter().map(|&p| to_pos(vt, p)).collect();
+    painter.add(Shape::line(points, stroke));
+}
+
+/// Paints the curves chosen in `curves` for `frame`.
+pub fn paint_curves(
+    ui: &egui::Ui,
+    painter: &Painter,
+    vt: &ViewTransform,
+    doc: &Document,
+    frame: usize,
+    path_node: Option<u32>,
+    curves: Curves,
+) {
+    let [velocity, evolute, fixed, moving] = curve_colors(ui.visuals());
+    if let Some(nr) = path_node {
+        if curves.evolute {
+            for piece in doc.evolute(nr) {
+                paint_curve(painter, vt, &piece, Stroke::new(1.5, evolute));
+            }
+        }
+        if curves.hodograph
+            && let Some(hodograph) = doc.hodograph(nr)
+        {
+            let stroke = Stroke::new(1.0, velocity.gamma_multiply(0.6));
+            paint_curve(painter, vt, &hodograph.tips, stroke);
+            if let (Some(p), Some(&tip)) = (doc.node_position(frame, nr), hodograph.tips.get(frame))
+            {
+                let (p, tip) = (to_pos(vt, p), to_pos(vt, tip));
+                let stroke = Stroke::new(2.0, velocity);
+                painter.line_segment([p, tip], stroke);
+                if p.distance(tip) > 2.0 * NODE_RADIUS {
+                    paint_arrow_head(painter, tip, (tip - p).normalized(), stroke);
+                }
+            }
+        }
+    }
+    if let Some(c) = curves.centrodes.and_then(|nr| doc.centrodes(nr, frame)) {
+        for (pieces, color) in [(&c.fixed, fixed), (&c.moving, moving)] {
+            for piece in pieces {
+                paint_curve(painter, vt, piece, Stroke::new(1.5, color));
+            }
+        }
+        if let Some(center) = c.center {
+            painter.circle_filled(to_pos(vt, center), NODE_RADIUS, moving);
+        }
+    }
+}
+
+/// Colors of the velocity, the evolute, and the fixed and moving centrode.
+pub fn curve_colors(visuals: &egui::Visuals) -> [Color32; 4] {
+    if visuals.dark_mode {
+        [
+            Color32::from_rgb(240, 160, 60),
+            Color32::from_rgb(190, 140, 240),
+            Color32::from_rgb(90, 190, 130),
+            Color32::from_rgb(235, 110, 130),
+        ]
+    } else {
+        [
+            Color32::from_rgb(190, 100, 0),
+            Color32::from_rgb(120, 60, 190),
+            Color32::from_rgb(20, 125, 65),
+            Color32::from_rgb(190, 40, 70),
+        ]
     }
 }
 

@@ -1011,3 +1011,42 @@ fn drawing_tells_what_was_left_out() {
     assert!(app.notice.clone().unwrap().contains("Left out: 1 ARC"));
     assert!(app.error.is_none());
 }
+
+// --- curves ------------------------------------------------------------------
+
+#[test]
+fn view_can_be_moved_and_reset_and_curves_follow_the_mechanism() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Velocity");
+    press(&mut h, "Centres of curvature");
+    assert!(h.state().curves.hodograph && h.state().curves.evolute);
+    h.state_mut().curves.centrodes = Some(2);
+    h.run_steps(2);
+
+    let at = Pos2::new(700.0, 250.0);
+    assert_eq!(h.state().view_camera, None);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.hover_at(at + vec2(60.0, 20.0));
+    h.run_steps(1);
+    h.drop_at(at + vec2(60.0, 20.0));
+    h.run_steps(2);
+    assert!(h.state().view_camera.is_some());
+    // A test frame takes a quarter of a second.
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 3.0);
+    for _ in 0..2 {
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().view_camera, None, "a double click shows it all");
+
+    // The link of the centrodes disappears.
+    h.state_mut().edit(|s| s.delete_link(2));
+    press(&mut h, "Edit");
+    press(&mut h, "View");
+    assert_eq!(h.state().curves.centrodes, None);
+}

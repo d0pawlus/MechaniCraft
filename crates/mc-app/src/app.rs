@@ -83,6 +83,17 @@ enum Action {
     Close,
 }
 
+/// Curves shown in the View mode besides the path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Curves {
+    /// Velocity of the node whose path is shown.
+    pub hodograph: bool,
+    /// Centres of curvature of that path.
+    pub evolute: bool,
+    /// Link whose instant centre of rotation is followed.
+    pub centrodes: Option<u32>,
+}
+
 /// The MechaniCraft application.
 pub struct ViewerApp {
     // Project.
@@ -114,6 +125,9 @@ pub struct ViewerApp {
     /// Plotted instead of `channel`.
     pub(crate) formula: Option<String>,
     pub(crate) path_node: Option<u32>,
+    pub(crate) curves: Curves,
+    /// View moved by the user; `None` shows the whole motion.
+    pub(crate) view_camera: Option<Camera>,
     /// Bumped on every analysis, so the plot forgets its zoom.
     pub(crate) generation: u64,
 
@@ -161,6 +175,8 @@ impl ViewerApp {
             channel: None,
             formula: None,
             path_node: None,
+            curves: Curves::default(),
+            view_camera: None,
             generation: 0,
             optimization: Optimization::default(),
             wizard: Wizard::default(),
@@ -211,6 +227,8 @@ impl ViewerApp {
         self.channel = None;
         self.formula = None;
         self.path_node = None;
+        self.curves = Curves::default();
+        self.view_camera = None;
         self.reset_optimizer();
         self.wizard.open = false;
         self.error = None;
@@ -252,6 +270,8 @@ impl ViewerApp {
             None if !had_doc => doc.default_path_node(),
             kept => kept,
         };
+        let link_exists = |nr: &u32| doc.scene.links.iter().any(|l| l.element_nr == *nr);
+        self.curves.centrodes = self.curves.centrodes.filter(link_exists);
         let (speed, looping) = (self.playback.speed, self.playback.looping);
         self.playback = Playback::new(doc.times());
         (self.playback.speed, self.playback.looping) = (speed, looping);

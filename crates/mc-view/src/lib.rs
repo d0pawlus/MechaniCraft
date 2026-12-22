@@ -7,6 +7,7 @@
 //! ([`Document::node_path`]).
 
 mod channels;
+mod curves;
 mod document;
 mod export;
 mod formula;
@@ -17,6 +18,7 @@ mod tracks;
 mod transform;
 
 pub use channels::{Channel, Derivative, Quantity, Results};
+pub use curves::{Centrodes, Hodograph, Pieces};
 pub use document::{Document, Imported, LoadError, load, read_sam};
 pub use formula::{Formula, FormulaError, segment_distance};
 pub use gears::{BeltKind, GearPose, WheelPose};

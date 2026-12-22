@@ -341,7 +341,12 @@ impl ViewerApp {
     }
 
     /// Zoom with the wheel or a pinch, move by dragging.
-    fn move_view(&mut self, ui: &egui::Ui, response: &egui::Response, camera: &mut Camera) {
+    pub(crate) fn move_view(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        camera: &mut Camera,
+    ) {
         let (origin, size) = canvas::area(response.rect);
         let secondary = response.dragged_by(PointerButton::Middle)
             || response.dragged_by(PointerButton::Secondary);
