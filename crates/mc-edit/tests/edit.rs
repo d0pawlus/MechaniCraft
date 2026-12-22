@@ -1361,3 +1361,33 @@ fn the_drive_tool_works_on_the_rim_of_a_wheel() {
     let refused = c.click(&mut e, [0.3, 0.2], SNAP);
     assert_eq!(refused, Err(EditError::WheelNeedsGround(2)));
 }
+
+#[test]
+fn a_straight_track_closes_to_a_loop_and_is_saved() {
+    let mut s = driven_four_bar();
+    s.delete_link(3).unwrap();
+    s.delete_link(2).unwrap();
+    // The crank carries a block that slides along it in a round groove.
+    let node = s.links[0].nodes[1];
+    s.edit_link(1, |l| l.shape = LinkShape::Slider).unwrap();
+    let nr = s.add_track(node, [0.0, -0.05]).unwrap();
+    s.set_track_closed(nr, true).unwrap();
+    let points = s.track_points(nr);
+    assert_eq!(points.len(), 4);
+    assert_eq!(points[0], [0.0, 0.1]);
+    assert_consistent(&s);
+    assert_eq!(s.status(), Status::Ready);
+    let motion = analyze(&s.compile().unwrap().mechanism).unwrap();
+    assert_eq!(motion.failure, None, "goes round");
+
+    s.extend_track(nr, true).unwrap();
+    assert_eq!(s.track_points(nr).len(), 5);
+    assert_consistent(&s);
+    let text = to_json(&s);
+    assert_eq!(from_json(text.as_bytes()).unwrap(), s);
+    assert_eq!(Sketch::from_project(&s.compile().unwrap()).tracks, s.tracks);
+
+    s.set_track_closed(nr, false).unwrap();
+    let curve = s.track_curve(nr);
+    assert_ne!(curve.first(), curve.last());
+}

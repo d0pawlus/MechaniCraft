@@ -320,6 +320,7 @@ enum ElementSpec {
         /// The angle of the body if there is one.
         angles: Vec<u32>,
         points: Vec<[f64; 2]>,
+        closed: bool,
     },
 }
 
@@ -484,11 +485,35 @@ impl MechanismBuilder {
         body: Option<(u32, u32)>,
         points: Vec<[f64; 2]>,
     ) -> &mut Self {
+        self.any_track(nr, node, body, points, false)
+    }
+
+    /// Like [`track`](Self::track), with a curve that returns from the last
+    /// point to the first one.
+    pub fn closed_track(
+        &mut self,
+        nr: u32,
+        node: u32,
+        body: Option<(u32, u32)>,
+        points: Vec<[f64; 2]>,
+    ) -> &mut Self {
+        self.any_track(nr, node, body, points, true)
+    }
+
+    fn any_track(
+        &mut self,
+        nr: u32,
+        node: u32,
+        body: Option<(u32, u32)>,
+        points: Vec<[f64; 2]>,
+        closed: bool,
+    ) -> &mut Self {
         self.elements.push(ElementSpec::Track {
             nr,
             nodes: std::iter::once(node).chain(body.map(|b| b.0)).collect(),
             angles: body.map(|b| b.1).into_iter().collect(),
             points,
+            closed,
         });
         self
     }
@@ -656,6 +681,7 @@ impl MechanismBuilder {
                     ref nodes,
                     ref angles,
                     ref points,
+                    ref closed,
                 } => {
                     let p = node(nr, nodes[0])?;
                     let body = match (nodes.get(1), angles.first()) {
@@ -665,7 +691,12 @@ impl MechanismBuilder {
                         }
                         _ => None,
                     };
-                    let path = Path::new(points).map_err(|_| ModelError::BadTrack(nr))?;
+                    let path = if *closed {
+                        Path::closed(points)
+                    } else {
+                        Path::new(points)
+                    };
+                    let path = path.map_err(|_| ModelError::BadTrack(nr))?;
                     let start = [coords[p.0.0].value0, coords[p.1.0].value0];
                     let (at, distance) = path.closest(start);
                     if distance.is_nan() || distance > ON_TRACK_TOL * path.end() {

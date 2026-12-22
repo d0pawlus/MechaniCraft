@@ -9,27 +9,48 @@ pub enum Ends {
     Rest,
     /// Zero curvature.
     Natural,
+    /// The end continues smoothly at the start. The first and the last `y` have
+    /// to be equal.
+    Periodic,
 }
 
 /// Cubic spline `y(x)` through given points, twice continuously
-/// differentiable. Beyond its ends it continues as a straight line.
+/// differentiable. Beyond its ends it continues as a straight line, or repeats
+/// itself when it is periodic.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CubicSpline {
     points: Vec<[f64; 2]>,
     /// Second derivative at every point.
     curvature: Vec<f64>,
+    periodic: bool,
 }
 
 impl CubicSpline {
     /// Spline through `points`, given as `[x, y]` with increasing `x`.
     pub fn new(points: Vec<[f64; 2]>, ends: Ends) -> Result<Self, CurveError> {
         check_rows(&points)?;
-        let curvature = curvature(&points, ends);
+        let periodic = ends == Ends::Periodic;
+        if periodic && points.len() < 3 {
+            return Err(CurveError::TooFewRows);
+        }
+        let last = points.len() - 1;
+        if periodic && points[last][1] != points[0][1] {
+            return Err(CurveError::BadRow { row: last + 1 });
+        }
+        let curvature = if periodic {
+            periodic_curvature(&points)
+        } else {
+            curvature(&points, ends)
+        };
         // Values that are finite but huge can overflow in the differences.
         if !curvature.iter().all(|m| m.is_finite()) {
             return Err(CurveError::OutOfRange);
         }
-        Ok(Self { points, curvature })
+        Ok(Self {
+            points,
+            curvature,
+            periodic,
+        })
     }
 
     pub fn points(&self) -> &[[f64; 2]] {
@@ -45,6 +66,10 @@ impl CubicSpline {
     /// Returns `(y, y', y'')` at `x`.
     pub fn eval(&self, x: f64) -> (f64, f64, f64) {
         let (first, last) = self.range();
+        let outside = x < first || x > last;
+        if outside && self.periodic {
+            return self.eval(first + (x - first).rem_euclid(last - first));
+        }
         if x < first || x > last {
             let end = if x < first { first } else { last };
             let (y, slope, _) = self.eval(end);
@@ -105,21 +130,62 @@ fn curvature(points: &[[f64; 2]], ends: Ends) -> Vec<f64> {
             ),
         }
     };
-    // Thomas algorithm: stable, because the matrix is diagonally dominant.
-    let mut upper = vec![0.0; n];
-    let mut m = vec![0.0; n];
-    for i in 0..n {
-        let (lo, di, up, rhs) = row(i);
-        let (prev_up, prev_m) = if i > 0 {
-            (upper[i - 1], m[i - 1])
-        } else {
-            (0.0, 0.0)
-        };
-        let pivot = di - lo * prev_up;
-        upper[i] = up / pivot;
-        m[i] = (rhs - lo * prev_m) / pivot;
+    tridiagonal((0..n).map(row))
+}
+
+/// Second derivatives of a spline that repeats itself.
+fn periodic_curvature(points: &[[f64; 2]]) -> Vec<f64> {
+    // The last point is the first one again.
+    let n = points.len() - 1;
+    let h = |i: usize| points[i + 1][0] - points[i][0];
+    let slope = |i: usize| (points[i + 1][1] - points[i][1]) / h(i);
+    let before = |i: usize| (i + n - 1) % n;
+    let diagonal = |i: usize| 2.0 * (h(before(i)) + h(i));
+    let rhs = |i: usize| 6.0 * (slope(i) - slope(before(i)));
+    // The first and the last row also have an entry in the opposite corner,
+    // which is the same in both. They are split off (Sherman-Morrison).
+    let corner = h(n - 1);
+    let shift = -diagonal(0);
+    let solve = |rhs: &dyn Fn(usize) -> f64| {
+        tridiagonal((0..n).map(|i| {
+            let di = match i {
+                0 => diagonal(0) - shift,
+                _ if i == n - 1 => diagonal(i) - corner * corner / shift,
+                _ => diagonal(i),
+            };
+            let lo = if i == 0 { 0.0 } else { h(i - 1) };
+            let up = if i == n - 1 { 0.0 } else { h(i) };
+            (lo, di, up, rhs(i))
+        }))
+    };
+    let mut m = solve(&rhs);
+    let z = solve(&|i| match i {
+        0 => shift,
+        _ if i == n - 1 => corner,
+        _ => 0.0,
+    });
+    let part = |v: &[f64]| v[0] + corner / shift * v[n - 1];
+    let factor = part(&m) / (1.0 + part(&z));
+    for (m, z) in m.iter_mut().zip(&z) {
+        *m -= factor * z;
     }
-    for i in (0..n - 1).rev() {
+    m.push(m[0]);
+    m
+}
+
+/// Solves a tridiagonal system given by rows of the lower, diagonal and upper
+/// entry and the right-hand side.
+fn tridiagonal(rows: impl Iterator<Item = (f64, f64, f64, f64)>) -> Vec<f64> {
+    // Thomas algorithm: stable, because the matrix is diagonally dominant.
+    let (mut upper, mut m) = (Vec::new(), Vec::<f64>::new());
+    for (lo, di, up, rhs) in rows {
+        let prev_up = upper.last().copied().unwrap_or(0.0);
+        let prev_m = m.last().copied().unwrap_or(0.0);
+        let pivot = di - lo * prev_up;
+        upper.push(up / pivot);
+        m.push((rhs - lo * prev_m) / pivot);
+    }
+    for i in (0..m.len().saturating_sub(1)).rev() {
         m[i] -= upper[i] * m[i + 1];
     }
     m
@@ -203,5 +269,42 @@ mod tests {
             new(&[[0.0, -1e308], [1e-300, 1e308]]),
             CurveError::OutOfRange
         );
+    }
+
+    #[test]
+    fn periodic_spline_is_smooth_where_it_closes_and_repeats() {
+        for points in [
+            vec![[0.0, 1.0], [1.0, 3.0], [2.5, 1.0]],
+            vec![[0.0, 0.0], [0.3, 1.0], [0.5, 0.2], [1.0, 0.7], [1.4, 0.0]],
+        ] {
+            let s = CubicSpline::new(points.clone(), Ends::Periodic).unwrap();
+            let (first, last) = s.range();
+            for [x, y] in points {
+                assert_abs_diff_eq!(s.eval(x).0, y, epsilon = 1e-12);
+                // No jump of the slope or curvature at any point.
+                let (a, b) = (s.eval(x - 1e-9), s.eval(x + 1e-9));
+                assert_abs_diff_eq!(a.1, b.1, epsilon = 1e-6);
+                assert_abs_diff_eq!(a.2, b.2, epsilon = 1e-5);
+            }
+            let (here, later) = (s.eval(first + 0.2), s.eval(3.0 * last + 0.2));
+            assert_abs_diff_eq!(here.0, later.0, epsilon = 1e-12);
+        }
+        let open = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.5]];
+        let error = CubicSpline::new(open, Ends::Periodic).unwrap_err();
+        assert_eq!(error, CurveError::BadRow { row: 3 });
+    }
+
+    #[test]
+    fn periodic_spline_follows_a_sine() {
+        let n = 24;
+        let x = |i: i32| std::f64::consts::TAU * f64::from(i) / f64::from(n);
+        let mut points: Vec<_> = (0..n).map(|i| [x(i), x(i).sin()]).collect();
+        points.push([x(n), 0.0]);
+        let s = CubicSpline::new(points, Ends::Periodic).unwrap();
+        for i in 0..200 {
+            let x = 0.05 * f64::from(i);
+            assert_abs_diff_eq!(s.eval(x).0, x.sin(), epsilon = 2e-5);
+            assert_abs_diff_eq!(s.eval(x).2, -x.sin(), epsilon = 2e-2);
+        }
     }
 }

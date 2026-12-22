@@ -51,7 +51,6 @@ Uwagi z review podglądu, odłożone.
 
 - Import z `.SAM`: `CSINQ`, `CMOTIONFILE` i nowe elementy. Nazwy kluczy trzeba ustalić na przykładach SAM (Windows).
 - Tarcie zależne od siły nacisku: siła przegubu zależy wtedy od niewiadomych, więc potrzebna jest iteracja.
-- Tory zamknięte (rowek krzywki): splajn okresowy i parametr liczony modulo długość.
 
 ## Faza 6
 

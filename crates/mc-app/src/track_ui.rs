@@ -14,6 +14,8 @@ impl ViewerApp {
             return;
         };
         let (node, old, first) = (track.node, track.body, track.before.len());
+        let mut closed = track.closed;
+        let least = if closed { 3 } else { 2 };
         let points = sketch.track_points(nr);
         // A link that ends at the node would block it.
         let links = sketch.links.iter().filter(|l| !l.nodes.contains(&node));
@@ -34,6 +36,15 @@ impl ViewerApp {
             self.edit(|s| s.edit_track(nr, |t| t.body = body));
         }
 
+        if ui
+            .checkbox(&mut closed, "Closed loop")
+            .on_hover_text("The node can go round any number of times, as in the groove of a cam.")
+            .changed()
+        {
+            self.edit(|s| s.set_track_closed(nr, closed));
+            return;
+        }
+
         let mut moved = None;
         let mut removed = None;
         egui::Grid::new("points").num_columns(3).show(ui, |ui| {
@@ -48,7 +59,7 @@ impl ViewerApp {
                     ui.end_row();
                     continue;
                 }
-                let (new, remove) = point_row(ui, *p, points.len() > 2);
+                let (new, remove) = point_row(ui, *p, points.len() > least);
                 if let Some(new) = new {
                     moved = Some((i, new));
                 }
@@ -65,7 +76,12 @@ impl ViewerApp {
             self.edit(|s| s.remove_track_point(nr, i));
         }
         ui.horizontal(|ui| {
-            for (text, at_end) in [("Extend start", false), ("Extend end", true)] {
+            let buttons: &[_] = if closed {
+                &[("Add point", true)]
+            } else {
+                &[("Extend start", false), ("Extend end", true)]
+            };
+            for &(text, at_end) in buttons {
                 if ui.button(text).clicked() {
                     self.edit(|s| s.extend_track(nr, at_end));
                 }
