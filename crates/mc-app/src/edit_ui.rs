@@ -1,0 +1,494 @@
+//! Edit mode: tools, properties and the drawing area.
+
+use std::hash::Hash;
+
+use eframe::egui::{self, CursorIcon, DragValue, PointerButton, Sense, Stroke};
+use mc_edit::{
+    DriveKind, EditError, Gravity, LinkShape, MAX_STEPS, MergeKey, Selection, Sketch, Snap, Status,
+    Step, Tool,
+};
+use mc_view::{Bounds, Camera};
+
+use crate::app::ViewerApp;
+use crate::canvas::{self, to_model, to_pos};
+
+/// Distance at which the pointer hits nodes and links, in points.
+const HIT_RADIUS: f64 = 10.0;
+/// Smallest distance between grid lines, in points.
+const GRID_PIXELS: f64 = 18.0;
+/// Zoom per point of scrolling.
+const SCROLL_ZOOM: f64 = 0.003;
+/// Decimals shown for quantities in SI units and degrees.
+const DECIMALS: usize = 9;
+const EARTH_GRAVITY: Gravity = Gravity {
+    value: 9.81,
+    angle: -std::f64::consts::FRAC_PI_2,
+};
+
+const TOOLS: [(Tool, &str, &str); 5] = [
+    (
+        Tool::Select,
+        "Select",
+        "Click to select, drag a node to move it, drag empty space to move the view.",
+    ),
+    (
+        Tool::Beam,
+        "Beam",
+        "Drag to draw a link of constant length. Ends join nodes they touch.",
+    ),
+    (
+        Tool::Slider,
+        "Slider",
+        "Drag to draw a link of variable length. Ends join nodes they touch.",
+    ),
+    (
+        Tool::Support,
+        "Support",
+        "Click a node: fixed, rolling along x, rolling along y, free.",
+    ),
+    (
+        Tool::Drive,
+        "Drive",
+        "Click a beam with a fixed end to turn it, or a slider to stretch it.",
+    ),
+];
+
+impl ViewerApp {
+    pub(crate) fn edit_controls(&mut self, ui: &mut egui::Ui) {
+        if let Some(why) = &self.loads_skipped {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Loads of the .SAM file were not imported and will not be saved: {why}"),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (tool, name, hint) in TOOLS {
+                let active = self.canvas.tool == tool;
+                if ui
+                    .selectable_label(active, name)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.canvas.cancel();
+                    self.canvas.tool = tool;
+                }
+            }
+        });
+        if let Some((_, _, hint)) = TOOLS.iter().find(|t| t.0 == self.canvas.tool) {
+            ui.weak(*hint);
+        }
+        ui.horizontal(|ui| {
+            let undo = ui.add_enabled(self.editor.can_undo(), egui::Button::new("Undo"));
+            if undo.clicked() {
+                self.undo();
+            }
+            let redo = ui.add_enabled(self.editor.can_redo(), egui::Button::new("Redo"));
+            if redo.clicked() {
+                self.redo();
+            }
+            if ui.button("Fit view").clicked() {
+                self.camera = None;
+            }
+        });
+        ui.checkbox(&mut self.snap_to_grid, "Snap to grid");
+        ui.separator();
+        match self.canvas.selection(self.editor.sketch()) {
+            Some(Selection::Node(nr)) => ui.push_id(("node", nr), |ui| self.node_panel(ui, nr)),
+            Some(Selection::Link(nr)) => ui.push_id(("link", nr), |ui| self.link_panel(ui, nr)),
+            None => ui.push_id("project", |ui| self.project_panel(ui)),
+        };
+    }
+
+    fn edit(&mut self, f: impl FnOnce(&mut Sketch) -> Result<(), EditError>) {
+        let result = self.editor.apply(f);
+        self.report(result);
+    }
+
+    /// Edit from a value that can be dragged: one undo step per drag.
+    fn edit_value(&mut self, key: MergeKey, f: impl FnOnce(&mut Sketch) -> Result<(), EditError>) {
+        let result = self.editor.apply_merged(key, f);
+        self.report(result);
+    }
+
+    fn node_panel(&mut self, ui: &mut egui::Ui, nr: u32) {
+        let Some(node) = self.editor.sketch().node(nr).copied() else {
+            return;
+        };
+        let forces = self.editor.sketch().forces.iter().filter(|f| f.node == nr);
+        let forces = forces.count();
+        let speed = 1.0 / self.camera.map_or(1000.0, |c| c.scale);
+        ui.strong(format!("Node {nr}"));
+        if let Some(x) = number(ui, "x", node.x, speed, " m") {
+            self.edit_value(("node x", nr), |s| s.move_node(nr, [x, node.y]));
+        }
+        if let Some(y) = number(ui, "y", node.y, speed, " m") {
+            self.edit_value(("node y", nr), |s| s.move_node(nr, [node.x, y]));
+        }
+        let (mut fix_x, mut fix_y) = (node.fix_x, node.fix_y);
+        let x = ui.checkbox(&mut fix_x, "Fixed in x").changed();
+        let y = ui.checkbox(&mut fix_y, "Fixed in y").changed();
+        if x || y {
+            self.edit(|s| s.set_support(nr, fix_x, fix_y));
+        }
+        if let Some(mass) = number(ui, "Mass", node.mass, 0.01, " kg") {
+            self.edit_value(("node mass", nr), |s| s.set_node_mass(nr, mass));
+        }
+        if forces > 0 {
+            ui.weak(format!(
+                "{forces} force table(s), kept but not editable yet."
+            ));
+        }
+        self.delete_button(ui);
+    }
+
+    fn link_panel(&mut self, ui: &mut egui::Ui, nr: u32) {
+        let sketch = self.editor.sketch();
+        let (Some(link), Some([p, q])) = (sketch.link(nr).copied(), sketch.link_ends(nr)) else {
+            return;
+        };
+        let kind = match link.shape {
+            LinkShape::Beam => "Beam",
+            LinkShape::Slider => "Slider",
+        };
+        ui.strong(format!("{kind} {nr}"));
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        ui.label(format!(
+            "Length {} m, angle {:.2}°",
+            decimal(dx.hypot(dy)),
+            dy.atan2(dx).to_degrees()
+        ));
+        if let Some(mass) = number(ui, "Mass", link.mass, 0.01, " kg") {
+            self.edit_value(("link mass", nr), |s| s.edit_link(nr, |l| l.mass = mass));
+        }
+        // The force solver supports a slider's mass at its first node only.
+        if link.shape == LinkShape::Beam
+            && let Some(cog) = number(ui, "Centre of mass (0 to 1)", link.cog, 0.01, "")
+        {
+            self.edit_value(("link cog", nr), |s| s.edit_link(nr, |l| l.cog = cog));
+        }
+        if let Some(j) = number(ui, "Inertia", link.inertia, 0.001, " kg·m²") {
+            self.edit_value(("link inertia", nr), |s| s.edit_link(nr, |l| l.inertia = j));
+        }
+
+        let mut held = self.editor.sketch().is_direction_fixed(nr);
+        if ui.checkbox(&mut held, "Constant direction").changed() {
+            self.edit(|s| s.set_direction_fixed(nr, held));
+        }
+        for (node, other) in self.editor.sketch().neighbours(nr) {
+            let mut welded = self.editor.sketch().is_welded(nr, other);
+            let text = format!("Rigid joint with link {other} (node {node})");
+            if ui.checkbox(&mut welded, text).changed() {
+                self.edit(|s| s.set_welded(nr, other, welded));
+            }
+        }
+        ui.separator();
+        self.drive_panel(ui, nr);
+        self.delete_button(ui);
+    }
+
+    fn drive_panel(&mut self, ui: &mut egui::Ui, nr: u32) {
+        let Some(drive) = self.editor.sketch().drive_of(nr) else {
+            if ui.button("Add drive").clicked() {
+                self.edit(|s| s.add_drive(nr).map(|_| ()));
+            }
+            return;
+        };
+        let motion = self
+            .editor
+            .sketch()
+            .inputs
+            .iter()
+            .find(|i| i.element == drive.element)
+            .map(|i| i.motion.clone())
+            .unwrap_or_default();
+        ui.strong("Drive");
+        let parts = motion.len();
+        for (i, step) in motion.into_iter().enumerate() {
+            let changed = ui
+                .push_id(i, |ui| {
+                    if parts > 1 {
+                        ui.label(format!("Part {}", i + 1));
+                    }
+                    motion_step(ui, drive.kind, step)
+                })
+                .inner;
+            if let Some(step) = changed {
+                let part = u32::try_from(i).unwrap_or(u32::MAX);
+                self.edit_value(("motion", part), |s| s.set_step(drive.element, i, step));
+            }
+        }
+        if self.editor.sketch().inputs.len() > 1 {
+            ui.weak("Duration and steps are shared by all drives.");
+        }
+        if ui.button("Remove drive").clicked() {
+            self.edit(|s| s.remove_drive(nr));
+        }
+    }
+
+    fn project_panel(&mut self, ui: &mut egui::Ui) {
+        let sketch = self.editor.sketch();
+        ui.strong("Project");
+        ui.label(format!(
+            "{} nodes, {} links, {} drives",
+            sketch.nodes.len(),
+            sketch.links.len(),
+            sketch.inputs.len()
+        ));
+        let gravity = sketch.gravity;
+        let mut on = gravity.is_some();
+        if ui.checkbox(&mut on, "Gravity").changed() {
+            self.edit(|s| {
+                s.gravity = on.then_some(EARTH_GRAVITY);
+                Ok(())
+            });
+        }
+        if let Some(g) = gravity.filter(|_| on) {
+            if let Some(value) = number(ui, "Value", g.value, 0.01, " m/s²") {
+                self.edit_value(("gravity", 0), |s| {
+                    s.gravity = Some(Gravity { value, ..g });
+                    Ok(())
+                });
+            }
+            if let Some(deg) = number(ui, "Direction", g.angle.to_degrees(), 1.0, "°") {
+                self.edit_value(("gravity", 1), |s| {
+                    s.gravity = Some(Gravity {
+                        angle: deg.to_radians(),
+                        ..g
+                    });
+                    Ok(())
+                });
+            }
+        }
+        ui.weak("Select a node or a link to see its properties.");
+    }
+
+    fn delete_button(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        if ui.button("Delete").clicked() {
+            self.delete_selected();
+        }
+    }
+
+    // --- drawing area ------------------------------------------------------------
+
+    pub(crate) fn edit_area(&mut self, ui: &mut egui::Ui) {
+        let status = self.status().clone();
+        egui::Panel::bottom("status").show(ui, |ui| {
+            let color = match status {
+                Status::Ready => ui.visuals().strong_text_color(),
+                Status::Empty => ui.visuals().text_color(),
+                _ => ui.visuals().warn_fg_color,
+            };
+            ui.colored_label(color, status.to_string());
+        });
+        egui::CentralPanel::no_frame().show(ui, |ui| self.drawing(ui));
+    }
+
+    fn drawing(&mut self, ui: &mut egui::Ui) {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let rect = response.rect;
+        #[cfg(test)]
+        {
+            self.drawing_rect = Some(rect);
+        }
+        let (origin, size) = canvas::area(rect);
+        let mut camera = self.camera.unwrap_or_else(|| {
+            let nodes = self.editor.sketch().nodes.iter().map(|n| n.pos());
+            Camera::fit(Bounds::around(nodes), size, 2.0 * canvas::MARGIN)
+        });
+
+        self.move_view(ui, &response, &mut camera);
+        let spacing = camera.grid_spacing(GRID_PIXELS);
+        let snap = Snap {
+            radius: HIT_RADIUS / camera.scale,
+            grid: self.snap_to_grid.then_some(spacing),
+        };
+        let vt = camera.transform(origin, size);
+        self.pointer(ui, &response, |p| to_model(&vt, p), snap);
+        self.camera = Some(camera);
+
+        let color = ui.visuals().weak_text_color();
+        canvas::paint_grid(&painter, &vt, rect, spacing, color);
+        self.paint_sketch(ui, &painter, |p| to_pos(&vt, p));
+    }
+
+    /// Zoom with the wheel or a pinch, move by dragging.
+    fn move_view(&mut self, ui: &egui::Ui, response: &egui::Response, camera: &mut Camera) {
+        let (origin, size) = canvas::area(response.rect);
+        let secondary = response.dragged_by(PointerButton::Middle)
+            || response.dragged_by(PointerButton::Secondary);
+        if secondary || (self.panning && response.dragged()) {
+            let d = response.drag_delta();
+            camera.pan([f64::from(d.x), f64::from(d.y)]);
+        }
+        if let Some(pos) = response.hover_pos() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
+            let factor = (f64::from(scroll) * SCROLL_ZOOM).exp() * f64::from(pinch);
+            if factor != 1.0 {
+                camera.zoom(factor, to_model(&camera.transform(origin, size), pos));
+            }
+        }
+    }
+
+    /// Passes clicks and primary drags to the active tool.
+    fn pointer(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        model: impl Fn(egui::Pos2) -> [f64; 2],
+        snap: Snap,
+    ) {
+        let button = PointerButton::Primary;
+        if response.drag_started_by(button)
+            // Where the button went down, not where the drag was recognised.
+            && let Some(start) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.panning = !self.canvas.press(&self.editor, model(start), snap);
+        }
+        if let Some(pos) = response.interact_pointer_pos().map(&model) {
+            if response.drag_stopped_by(button) {
+                let result = self.canvas.release(&mut self.editor, pos, snap);
+                self.report(result);
+            } else if response.dragged_by(button) {
+                self.canvas.drag(&mut self.editor, pos, snap);
+            } else if response.clicked() {
+                let result = self.canvas.click(&mut self.editor, pos, snap);
+                self.report(result);
+            }
+        }
+        if !response.dragged() {
+            self.panning = false;
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(match self.canvas.tool {
+                Tool::Select if self.panning => CursorIcon::Grabbing,
+                Tool::Select => CursorIcon::Default,
+                Tool::Beam | Tool::Slider => CursorIcon::Crosshair,
+                Tool::Support | Tool::Drive => CursorIcon::PointingHand,
+            });
+        }
+    }
+
+    fn paint_sketch(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        pos: impl Fn([f64; 2]) -> egui::Pos2,
+    ) {
+        let visuals = ui.visuals();
+        let (fg, faint) = (visuals.strong_text_color(), visuals.weak_text_color());
+        let accent = visuals.hyperlink_color;
+        let sketch = self.editor.sketch();
+        let selected = self.canvas.selection(sketch);
+
+        for link in &sketch.links {
+            let Some([a, b]) = sketch.link_ends(link.nr) else {
+                continue;
+            };
+            let (a, b) = (pos(a), pos(b));
+            let color = if selected == Some(Selection::Link(link.nr)) {
+                accent
+            } else {
+                fg
+            };
+            painter.line_segment([a, b], Stroke::new(canvas::link_width(link.shape), color));
+        }
+        for input in &sketch.inputs {
+            let positive = input.motion.iter().map(|s| s.travel).sum::<f64>() >= 0.0;
+            if let Some([a, b]) = sketch.link_ends(input.element) {
+                canvas::paint_length_drive(painter, pos(a), pos(b), positive, accent);
+            } else if let Some(p) = joint_of(sketch, input.element) {
+                canvas::paint_rotary_drive(painter, pos(p), positive, accent);
+            }
+        }
+        if let Some((shape, [a, b])) = self.canvas.draft(sketch) {
+            let stroke = Stroke::new(canvas::link_width(shape), accent.gamma_multiply(0.6));
+            painter.line_segment([pos(a), pos(b)], stroke);
+        }
+        for node in &sketch.nodes {
+            let c = pos(node.pos());
+            canvas::paint_support(painter, (node.fix_x, node.fix_y), c, faint);
+            let (fill, line) = if selected == Some(Selection::Node(node.nr)) {
+                (accent, accent)
+            } else {
+                (visuals.panel_fill, fg)
+            };
+            canvas::paint_node(painter, c, fill, line);
+        }
+    }
+}
+
+/// Position of the node at which coupling `nr` acts.
+fn joint_of(sketch: &Sketch, nr: u32) -> Option<[f64; 2]> {
+    let coupling = sketch.couplings.iter().find(|c| c.nr == nr)?;
+    sketch.links.iter().find_map(|l| {
+        let end = l.angles.iter().position(|a| coupling.angles.contains(a))?;
+        sketch.node(l.nodes[end]).map(|n| n.pos())
+    })
+}
+
+/// Fields of one motion part; returns the new values when one changed.
+fn motion_step(ui: &mut egui::Ui, kind: DriveKind, step: Step) -> Option<Step> {
+    let travel = match kind {
+        DriveKind::Rotation => {
+            number(ui, "Turn", step.travel.to_degrees(), 1.0, "°").map(f64::to_radians)
+        }
+        DriveKind::Length => number(ui, "Stroke", step.travel, 0.001, " m"),
+    };
+    let duration = number(ui, "Duration", step.duration, 0.01, " s");
+    let steps = number(ui, "Steps", f64::from(step.steps), 1.0, "")
+        // In range after the clamp, so the cast is exact.
+        .map(|n| n.round().clamp(1.0, f64::from(MAX_STEPS)) as u32);
+    (travel.is_some() || duration.is_some() || steps.is_some()).then(|| Step {
+        travel: travel.unwrap_or(step.travel),
+        duration: duration.unwrap_or(step.duration),
+        steps: steps.unwrap_or(step.steps),
+    })
+}
+
+/// Labelled number that can be dragged or typed; returns a changed value.
+///
+/// Typing takes effect when the field is left. Merely entering and leaving a
+/// field does not change the value, although it shows fewer digits than stored.
+fn number(
+    ui: &mut egui::Ui,
+    label: impl Into<String> + Hash,
+    value: f64,
+    speed: f64,
+    suffix: &str,
+) -> Option<f64> {
+    let mut new = value;
+    ui.horizontal(|ui| {
+        let label = ui.label(label.into());
+        ui.add(
+            DragValue::new(&mut new)
+                .speed(speed)
+                .suffix(suffix)
+                .update_while_editing(false)
+                .custom_formatter(|v, _| decimal(v)),
+        )
+        .labelled_by(label.id);
+    });
+    (decimal(new) != decimal(value)).then_some(new)
+}
+
+/// Shortest decimal notation with at most [`DECIMALS`] decimals.
+fn decimal(v: f64) -> String {
+    let text = format!("{v:.DECIMALS$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_hides_noise_and_keeps_digits() {
+        assert_eq!(decimal(0.1 + 0.2), "0.3");
+        assert_eq!(decimal(0.0877582561890373), "0.087758256");
+        assert_eq!(decimal(120.0), "120");
+        assert_eq!(decimal(-1e-12), "0");
+        assert_eq!(decimal(std::f64::consts::TAU.to_degrees()), "360");
+    }
+}

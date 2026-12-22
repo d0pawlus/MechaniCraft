@@ -7,5 +7,5 @@ pub mod system;
 
 pub use model::*;
 pub use modes::{ModeEval, ModeRole, element_modes, line_angle, mode_roles};
-pub use solver::{SolveError, State, Trajectory, analyze};
+pub use solver::{SolveError, State, Trajectory, analyze, check_start};
 pub use system::{Assembly, Equation, ModeSystem};

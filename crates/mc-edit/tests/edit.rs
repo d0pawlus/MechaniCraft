@@ -1,0 +1,585 @@
+//! Behaviour of the editor model: building, editing, undo and files.
+
+use std::f64::consts::{PI, TAU};
+
+use approx::assert_abs_diff_eq;
+use mc_core::analyze;
+use mc_edit::{
+    Canvas, Coupling, DriveKind, EditError, Editor, End, Force, ForceBy, FormatError, Gravity,
+    LinkShape, MAX_PARTS, MAX_STEPS, Selection, Sketch, Snap, Status, Step, Tool, from_json,
+    to_json,
+};
+use mc_samfile::import_project;
+
+const DEMO: &str = include_str!("../../../fixtures/demo/slider-crank.sam");
+const SNAP: Snap = Snap {
+    radius: 0.015,
+    grid: Some(0.05),
+};
+
+/// Four-bar A(0,0) B(0,0.1) C(0.35,0.25) D(0.4,0); links AB, BC, CD.
+fn four_bar() -> Sketch {
+    let mut s = Sketch::default();
+    s.add_link(
+        LinkShape::Beam,
+        End::Point([0.0, 0.0]),
+        End::Point([0.0, 0.1]),
+    )
+    .unwrap();
+    s.add_link(LinkShape::Beam, End::Node(2), End::Point([0.35, 0.25]))
+        .unwrap();
+    s.add_link(LinkShape::Beam, End::Node(3), End::Point([0.4, 0.0]))
+        .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.set_support(4, true, true).unwrap();
+    s
+}
+
+fn driven_four_bar() -> Sketch {
+    let mut s = four_bar();
+    s.add_drive(1).unwrap();
+    s
+}
+
+fn demo() -> Sketch {
+    Sketch::from_project(&import_project(DEMO.as_bytes()).unwrap())
+}
+
+/// Every number a sketch refers to exists: `compile` checks elements, this
+/// adds what it silently ignores.
+fn assert_consistent(s: &Sketch) {
+    s.compile().expect("compiles");
+    for a in &s.angles {
+        let used = s.links.iter().any(|l| l.angles.contains(&a.nr))
+            || s.couplings.iter().any(|c| c.angles.contains(&a.nr));
+        assert!(used, "angle {} is left over", a.nr);
+    }
+}
+
+// --- building and status ---------------------------------------------------
+
+#[test]
+fn four_bar_from_scratch_turns_a_full_revolution() {
+    let s = driven_four_bar();
+    assert_eq!(s.status(), Status::Ready);
+    let mech = s.compile().unwrap().mechanism;
+    let traj = analyze(&mech).unwrap();
+    assert!(traj.failure.is_none(), "{:?}", traj.failure);
+    let (x, y) = mech.node(2).unwrap();
+    for state in &traj.states {
+        let th = PI / 2.0 + TAU * state.t;
+        assert_abs_diff_eq!(state.q[x.0], 0.1 * th.cos(), epsilon = 1e-9);
+        assert_abs_diff_eq!(state.q[y.0], 0.1 * th.sin(), epsilon = 1e-9);
+    }
+}
+
+#[test]
+fn status_names_what_is_missing() {
+    assert_eq!(Sketch::default().status(), Status::Empty);
+
+    let mut s = four_bar();
+    assert_eq!(
+        s.status(),
+        Status::Loose {
+            missing: 1,
+            driven: false
+        }
+    );
+    s.set_support(4, false, false).unwrap();
+    assert_eq!(
+        s.status(),
+        Status::Loose {
+            missing: 3,
+            driven: false
+        }
+    );
+    s.add_drive(1).unwrap();
+    assert_eq!(
+        s.status(),
+        Status::Loose {
+            missing: 2,
+            driven: true
+        }
+    );
+}
+
+#[test]
+fn rigid_structure_is_not_told_to_add_a_drive() {
+    let mut s = four_bar();
+    s.set_welded(1, 2, true).unwrap();
+    assert_eq!(s.status(), Status::Rigid);
+    assert!(!s.status().to_string().starts_with("Add a drive"));
+    s.add_drive(1).unwrap();
+    assert_eq!(s.status(), Status::Overconstrained { excess: 1 });
+}
+
+#[test]
+fn singular_system_with_matching_counts_is_not_ready() {
+    // A driven beam between two pins, and two beams hanging loose.
+    let mut s = Sketch::default();
+    s.add_link(
+        LinkShape::Beam,
+        End::Point([0.0, 0.0]),
+        End::Point([1.0, 0.0]),
+    )
+    .unwrap();
+    s.add_link(LinkShape::Beam, End::Node(1), End::Point([0.0, 1.0]))
+        .unwrap();
+    s.add_link(LinkShape::Beam, End::Node(3), End::Point([0.0, 2.0]))
+        .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.set_support(2, true, true).unwrap();
+    s.add_drive(1).unwrap();
+    assert_eq!(s.status(), Status::Singular);
+}
+
+#[test]
+fn slider_with_fixed_direction_and_length_drive_moves_straight() {
+    let mut s = Sketch::default();
+    let nr = s
+        .add_link(
+            LinkShape::Slider,
+            End::Point([0.0, 0.0]),
+            End::Point([0.3, 0.4]),
+        )
+        .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.set_direction_fixed(nr, true).unwrap();
+    assert!(s.is_direction_fixed(nr));
+    let drive = s.add_drive(nr).unwrap();
+    assert_eq!((drive.element, drive.kind), (nr, DriveKind::Length));
+    assert_eq!(s.status(), Status::Ready);
+    let mech = s.compile().unwrap().mechanism;
+    let end = analyze(&mech).unwrap().states.pop().unwrap();
+    let (x, y) = mech.node(2).unwrap();
+    assert_abs_diff_eq!(end.q[x.0], 0.33, epsilon = 1e-9);
+    assert_abs_diff_eq!(end.q[y.0], 0.44, epsilon = 1e-9);
+}
+
+// --- drives ------------------------------------------------------------------
+
+#[test]
+fn beam_without_ground_cannot_be_driven() {
+    let mut s = four_bar();
+    assert_eq!(s.add_drive(2), Err(EditError::DriveNeedsGround(2)));
+    s.add_drive(1).unwrap();
+    assert_eq!(s.add_drive(1), Err(EditError::AlreadyDriven(1)));
+}
+
+#[test]
+fn second_drive_takes_the_time_grid_of_the_first() {
+    let mut s = Sketch::default();
+    s.add_link(
+        LinkShape::Beam,
+        End::Point([0.0, 0.0]),
+        End::Point([0.0, 0.1]),
+    )
+    .unwrap();
+    s.add_link(
+        LinkShape::Beam,
+        End::Point([1.0, 0.0]),
+        End::Point([1.0, 0.1]),
+    )
+    .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.set_support(3, true, true).unwrap();
+    let first = s.add_drive(1).unwrap();
+    s.inputs[0].motion = vec![
+        Step {
+            duration: 1.0,
+            steps: 10,
+            travel: 1.0,
+        },
+        Step {
+            duration: 3.0,
+            steps: 7,
+            travel: -1.0,
+        },
+    ];
+    s.add_drive(2).unwrap();
+    assert_eq!(s.status(), Status::Ready);
+    let second = &s.inputs[1].motion;
+    assert_eq!((second[0].steps, second[1].steps), (10, 7));
+    assert_abs_diff_eq!(second[0].travel, TAU / 4.0, epsilon = 1e-12);
+
+    // Timing is shared, travel is not.
+    let step = Step {
+        duration: 2.0,
+        steps: 20,
+        travel: 0.5,
+    };
+    s.set_step(first.element, 0, step).unwrap();
+    assert_eq!(s.inputs[0].motion[0], step);
+    assert_eq!(s.inputs[1].motion[0].steps, 20);
+    assert_abs_diff_eq!(s.inputs[1].motion[0].travel, TAU / 4.0, epsilon = 1e-12);
+    assert_eq!(s.status(), Status::Ready);
+}
+
+#[test]
+fn removing_a_drive_restores_the_sketch() {
+    let before = four_bar();
+    let mut s = before.clone();
+    s.add_drive(1).unwrap();
+    s.remove_drive(1).unwrap();
+    assert_eq!(s, before);
+    assert_eq!(s.remove_drive(1), Err(EditError::NotDriven(1)));
+}
+
+// --- editing and deleting ------------------------------------------------------
+
+#[test]
+fn moving_a_node_turns_the_angles_of_its_links() {
+    let mut s = driven_four_bar();
+    s.move_node(2, [0.1, 0.0]).unwrap();
+    let a = s.links[0].angles[0];
+    let value = s.angles.iter().find(|x| x.nr == a).unwrap().value;
+    assert_abs_diff_eq!(value, 0.0, epsilon = 1e-12);
+    assert_eq!(s.status(), Status::Ready);
+}
+
+#[test]
+fn deleting_leaves_no_dangling_references() {
+    let mut s = driven_four_bar();
+    s.set_node_mass(3, 2.0).unwrap();
+    s.edit_link(2, |l| l.mass = 1.0).unwrap();
+    s.forces = vec![
+        Force {
+            node: 3,
+            by: ForceBy::Time,
+            rows: vec![[0.0, 1.0, 0.0]],
+        },
+        Force {
+            node: 1,
+            by: ForceBy::NodeY(3),
+            rows: vec![[0.0, 1.0, 0.0]],
+        },
+        Force {
+            node: 2,
+            by: ForceBy::Time,
+            rows: vec![[0.0, 1.0, 0.0]],
+        },
+    ];
+    s.set_welded(2, 3, true).unwrap();
+    assert_consistent(&s);
+
+    let mut by_node = s.clone();
+    by_node.delete_node(3).unwrap();
+    assert_consistent(&by_node);
+    assert_eq!(by_node.links.len(), 1);
+    assert_eq!(by_node.forces.len(), 1, "only the force on node 2 stays");
+    assert_eq!(by_node.inputs.len(), 1, "the crank keeps its drive");
+
+    let mut by_link = s.clone();
+    by_link.delete_link(1).unwrap();
+    assert_consistent(&by_link);
+    assert!(by_link.inputs.is_empty(), "the drive goes with the crank");
+    assert!(by_link.node(1).is_some(), "a pinned node stays");
+
+    for nr in 1..=4 {
+        let mut all = s.clone();
+        all.delete_node(nr).unwrap();
+        assert_consistent(&all);
+    }
+}
+
+#[test]
+fn deleting_the_last_link_removes_its_loose_nodes() {
+    let mut s = Sketch::default();
+    s.add_link(
+        LinkShape::Beam,
+        End::Point([0.0, 0.0]),
+        End::Point([1.0, 0.0]),
+    )
+    .unwrap();
+    s.delete_link(1).unwrap();
+    assert_eq!(s, Sketch::default());
+}
+
+#[test]
+fn unwelding_splits_an_angle_shared_by_imported_links() {
+    let mut s = four_bar();
+    // Links 1 and 2 share the angle at node 2, as in some SAM files.
+    let shared = s.links[0].angles[1];
+    s.links[1].angles[0] = shared;
+    assert!(s.is_welded(1, 2));
+    s.set_welded(1, 2, false).unwrap();
+    assert!(!s.is_welded(1, 2));
+    assert_consistent(&s);
+    assert_eq!(s.neighbours(1), [(2, 2)]);
+}
+
+#[test]
+fn welding_needs_a_common_node() {
+    let mut s = four_bar();
+    assert_eq!(s.set_welded(1, 3, true), Err(EditError::NotAdjacent(1, 3)));
+    s.set_welded(1, 2, true).unwrap();
+    s.set_welded(2, 1, true).unwrap();
+    assert_eq!(s.couplings.len(), 1);
+}
+
+// --- import -----------------------------------------------------------------------
+
+#[test]
+fn imported_project_compiles_back_unchanged() {
+    let project = import_project(DEMO.as_bytes()).unwrap();
+    let sketch = Sketch::from_project(&project);
+    assert_eq!(sketch.compile().unwrap(), project);
+    assert_eq!(sketch.status(), Status::Ready);
+    assert_eq!(sketch.drive_of(1).map(|d| d.element), Some(3));
+}
+
+// --- history ------------------------------------------------------------------------
+
+#[test]
+fn undo_and_redo_walk_through_edits() {
+    let mut e = Editor::new(four_bar()).unwrap();
+    assert!(!e.is_dirty() && !e.can_undo());
+    e.apply(|s| s.add_drive(1)).unwrap();
+    let driven = e.sketch().clone();
+    assert!(e.is_dirty());
+    e.undo();
+    assert_eq!(*e.sketch(), four_bar());
+    assert!(!e.is_dirty(), "back at the saved state");
+    e.redo();
+    assert_eq!(*e.sketch(), driven);
+    e.undo();
+    e.apply(|s| s.set_node_mass(2, 1.0)).unwrap();
+    assert!(!e.can_redo(), "a new edit drops the undone ones");
+}
+
+#[test]
+fn rejected_edit_changes_nothing() {
+    let mut e = Editor::new(four_bar()).unwrap();
+    let revision = e.revision();
+    assert!(e.apply(|s| s.move_node(2, [0.0, 0.0])).is_err());
+    assert!(e.apply(|s| s.set_node_mass(2, -1.0)).is_err());
+    assert!(e.apply(|s| s.set_node_mass(2, f64::NAN)).is_err());
+    assert_eq!(*e.sketch(), four_bar());
+    assert_eq!(e.revision(), revision);
+    assert!(!e.can_undo());
+}
+
+#[test]
+fn merged_edits_are_one_step() {
+    let mut e = Editor::new(four_bar()).unwrap();
+    for x in [0.01, 0.02, 0.03] {
+        e.apply_merged(("move", 2), |s| s.move_node(2, [x, 0.1]))
+            .unwrap();
+    }
+    e.end_merge();
+    e.apply_merged(("move", 2), |s| s.move_node(2, [0.5, 0.1]))
+        .unwrap();
+    e.undo();
+    assert_abs_diff_eq!(e.sketch().node(2).unwrap().x, 0.03);
+    e.undo();
+    assert_eq!(*e.sketch(), four_bar());
+}
+
+#[test]
+fn saving_an_older_state_leaves_later_edits_unsaved() {
+    let mut e = Editor::new(four_bar()).unwrap();
+    let written = e.sketch().clone();
+    e.apply(|s| s.add_drive(1)).unwrap();
+    e.mark_saved(written);
+    assert!(e.is_dirty());
+    e.mark_saved(e.sketch().clone());
+    assert!(!e.is_dirty());
+}
+
+// --- files ---------------------------------------------------------------------------
+
+#[test]
+fn files_read_back_bit_for_bit() {
+    let mut full = driven_four_bar();
+    full.move_node(3, [1.0 / 3.0, 0.1 + 0.2]).unwrap();
+    full.gravity = Some(Gravity {
+        value: 9.81,
+        angle: -PI / 2.0,
+    });
+    full.forces.push(Force {
+        node: 3,
+        by: ForceBy::NodeX(2),
+        rows: vec![[0.0, 1.5, 0.1], [0.7, 1e-300, -PI]],
+    });
+    for sketch in [Sketch::default(), four_bar(), full, demo()] {
+        assert_eq!(from_json(to_json(&sketch).as_bytes()).unwrap(), sketch);
+    }
+}
+
+#[test]
+fn bad_files_give_specific_errors() {
+    let good = to_json(&driven_four_bar());
+    let error = |text: &str| from_json(text.as_bytes()).unwrap_err();
+
+    assert!(matches!(error("SAMASCII"), FormatError::NotAProject(_)));
+    assert!(matches!(
+        error(r#"{"format":"other","version":1}"#),
+        FormatError::NotAProject(_)
+    ));
+    // A newer file is recognised even though its body is unknown.
+    assert!(matches!(
+        error(r#"{"format":"mechanicraft","version":2,"scene":[]}"#),
+        FormatError::TooNew { found: 2 }
+    ));
+    assert!(matches!(
+        error(&good[..good.len() / 2]),
+        FormatError::NotAProject(_)
+    ));
+    assert!(matches!(
+        error(&good.replace("\"links\"", "\"lynks\"")),
+        FormatError::Damaged(_)
+    ));
+
+    let mut dangling = driven_four_bar();
+    dangling.links[1].nodes[1] = 99;
+    let mut endless = driven_four_bar();
+    endless.inputs[0].motion[0].steps = MAX_STEPS + 1;
+    let mut still = driven_four_bar();
+    still.inputs[0].motion[0].duration = 0.0;
+    let mut empty = driven_four_bar();
+    empty.inputs[0].motion.clear();
+    let mut lost = driven_four_bar();
+    lost.couplings.push(Coupling {
+        nr: 50,
+        motor: false,
+        angles: [1001, 7],
+        fixed: true,
+    });
+    for bad in [dangling, endless, still, empty, lost] {
+        assert!(matches!(
+            error(&to_json(&bad)),
+            FormatError::Inconsistent(_)
+        ));
+    }
+}
+
+// --- canvas ------------------------------------------------------------------------------
+
+fn with_tool(tool: Tool) -> Canvas {
+    let mut c = Canvas::default();
+    c.tool = tool;
+    c
+}
+
+fn draw(c: &mut Canvas, e: &mut Editor, from: [f64; 2], to: [f64; 2]) {
+    assert!(c.press(e, from, SNAP));
+    c.drag(e, to, SNAP);
+    c.release(e, to, SNAP).unwrap();
+}
+
+#[test]
+fn four_bar_is_built_with_the_pointer_alone() {
+    let mut e = Editor::default();
+    let mut c = with_tool(Tool::Beam);
+    // Slightly off: ends snap to the grid and to existing nodes.
+    draw(&mut c, &mut e, [0.004, -0.003], [0.01, 0.098]);
+    draw(&mut c, &mut e, [-0.008, 0.106], [0.347, 0.252]);
+    draw(&mut c, &mut e, [0.356, 0.245], [0.398, 0.004]);
+    assert_eq!(e.sketch().nodes.len(), 4);
+    c.tool = Tool::Support;
+    c.click(&mut e, [0.0, 0.0], SNAP).unwrap();
+    c.click(&mut e, [0.4, 0.0], SNAP).unwrap();
+    c.tool = Tool::Drive;
+    c.click(&mut e, [0.003, 0.05], SNAP).unwrap();
+    assert_eq!(*e.sketch(), driven_four_bar());
+    assert_eq!(e.sketch().status(), Status::Ready);
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Link(1)));
+}
+
+#[test]
+fn short_strokes_and_empty_clicks_draw_nothing() {
+    let mut e = Editor::default();
+    let mut c = with_tool(Tool::Beam);
+    draw(&mut c, &mut e, [0.0, 0.0], [0.004, 0.004]);
+    c.tool = Tool::Support;
+    c.click(&mut e, [1.0, 1.0], SNAP).unwrap();
+    c.tool = Tool::Drive;
+    c.click(&mut e, [1.0, 1.0], SNAP).unwrap();
+    assert_eq!(*e.sketch(), Sketch::default());
+    assert!(!e.can_undo());
+}
+
+#[test]
+fn node_on_the_target_grid_point_is_reused() {
+    let mut e = Editor::new(four_bar()).unwrap();
+    let mut c = with_tool(Tool::Beam);
+    // 0.022 from node 4, beyond the hit radius, but the grid leads there.
+    draw(&mut c, &mut e, [0.2, -0.2], [0.4, 0.022]);
+    assert_eq!(e.sketch().links[3].nodes[1], 4);
+}
+
+#[test]
+fn dragging_a_node_is_one_step_and_skips_invalid_places() {
+    let mut e = Editor::new(four_bar()).unwrap();
+    let mut c = Canvas::default();
+    assert!(c.press(&e, [0.001, 0.1], SNAP));
+    c.drag(&mut e, [0.05, 0.1], SNAP);
+    c.drag(&mut e, [0.0, 0.0], SNAP); // onto node 1: length 0
+    assert_abs_diff_eq!(e.sketch().node(2).unwrap().x, 0.05);
+    c.drag(&mut e, [0.1, 0.1], SNAP);
+    c.release(&mut e, [0.1, 0.1], SNAP).unwrap();
+    assert_abs_diff_eq!(e.sketch().node(2).unwrap().x, 0.1);
+    e.undo();
+    assert_eq!(*e.sketch(), four_bar());
+    assert!(
+        !c.press(&e, [0.2, -0.3], SNAP),
+        "empty space moves the view"
+    );
+}
+
+#[test]
+fn support_clicks_cycle_and_delete_clears_the_selection() {
+    let mut e = Editor::new(four_bar()).unwrap();
+    let mut c = with_tool(Tool::Support);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        c.click(&mut e, [0.35, 0.25], SNAP).unwrap();
+        let n = e.sketch().node(3).unwrap();
+        seen.push((n.fix_x, n.fix_y));
+    }
+    assert_eq!(
+        seen,
+        [(true, true), (false, true), (true, false), (false, false)]
+    );
+    c.delete_selected(&mut e).unwrap();
+    assert_eq!(e.sketch().links.len(), 1);
+    assert_eq!(c.selection(e.sketch()), None);
+    c.delete_selected(&mut e).unwrap();
+}
+
+#[test]
+fn centre_of_mass_is_checked_on_a_massless_link() {
+    let mut editor = Editor::default();
+    let nr = editor
+        .apply(|s| {
+            s.add_link(
+                LinkShape::Beam,
+                End::Point([0.0, 0.0]),
+                End::Point([1.0, 0.0]),
+            )
+        })
+        .unwrap();
+    let before = editor.sketch().clone();
+    for cog in [f64::INFINITY, f64::NAN, 5.0, -0.1] {
+        let result = editor.apply(|s| s.edit_link(nr, |l| l.cog = cog));
+        assert!(result.is_err(), "{cog}");
+        assert_eq!(*editor.sketch(), before);
+    }
+}
+
+#[test]
+fn step_limit_covers_the_whole_motion() {
+    let mut sketch = demo();
+    let part = Step {
+        steps: MAX_STEPS / 2,
+        ..sketch.inputs[0].motion[0]
+    };
+    let element = sketch.inputs[0].element;
+    sketch.inputs[0].motion = vec![part; 2];
+    assert!(sketch.compile().is_ok());
+    sketch.inputs[0].motion = vec![part; 3];
+    assert_eq!(sketch.compile(), Err(EditError::BadMotion(element)));
+
+    sketch.inputs[0].motion = vec![Step { steps: 1, ..part }; MAX_PARTS + 1];
+    assert_eq!(sketch.compile(), Err(EditError::BadMotion(element)));
+}

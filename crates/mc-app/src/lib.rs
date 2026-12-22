@@ -1,10 +1,15 @@
-//! MechaniCraft viewer: an eframe shell around [`mc_view`].
+//! MechaniCraft editor and viewer: an eframe shell around [`mc_edit`] and
+//! [`mc_view`].
 //!
-//! All computation lives in `mc-view`; this crate only lays out widgets,
-//! paints the mechanism and gets files in.
+//! All computation lives in those crates; this one only lays out widgets,
+//! paints the mechanism and gets files in and out.
 
 mod app;
 mod canvas;
+mod edit_ui;
 mod files;
+mod view_ui;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 pub use app::ViewerApp;

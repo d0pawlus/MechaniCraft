@@ -115,6 +115,14 @@ impl Document {
         }
     }
 
+    /// The channel with `label`, if this document has one. Coordinate ids
+    /// change when a mechanism is edited, labels do not.
+    pub fn channel_by_label(&self, label: &str) -> Option<Channel> {
+        self.channels()
+            .into_iter()
+            .find(|&c| self.label(c) == label)
+    }
+
     /// `(t, value)` samples of `channel`; empty when the data is missing.
     pub fn samples(&self, channel: Channel) -> Vec<[f64; 2]> {
         match channel {

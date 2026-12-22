@@ -2,7 +2,8 @@
 
 use approx::assert_abs_diff_eq;
 use mc_view::{
-    Bounds, Channel, Derivative, Document, LinkKind, LoadError, Playback, ViewTransform, load,
+    Bounds, Camera, Channel, Derivative, Document, LinkKind, LoadError, Playback, ViewTransform,
+    load,
 };
 
 const DEMO: &str = include_str!("../../../fixtures/demo/slider-crank.sam");
@@ -349,4 +350,48 @@ fn unsupported_loads_fall_back_to_kinematics_only() {
         "{:?}",
         doc.warnings
     );
+}
+
+// --- camera ------------------------------------------------------------------
+
+#[test]
+fn camera_round_trips_and_zooms_about_a_point() {
+    let mut cam = Camera::fit(None, [400.0, 200.0], 0.0);
+    assert_abs_diff_eq!(cam.scale, 200.0);
+    let at = |cam: &Camera, p| cam.transform([10.0, 20.0], [400.0, 200.0]).to_screen(p);
+    let p = [0.3, -0.2];
+    let before = at(&cam, p);
+    let back = cam.transform([10.0, 20.0], [400.0, 200.0]).to_model(before);
+    assert_abs_diff_eq!(back[0], p[0], epsilon = 1e-12);
+    assert_abs_diff_eq!(back[1], p[1], epsilon = 1e-12);
+
+    cam.zoom(3.0, p);
+    let after = at(&cam, p);
+    assert_abs_diff_eq!(cam.scale, 600.0);
+    assert_abs_diff_eq!(after[0], before[0], epsilon = 1e-9);
+    assert_abs_diff_eq!(after[1], before[1], epsilon = 1e-9);
+
+    cam.pan([30.0, -5.0]);
+    let moved = at(&cam, p);
+    assert_abs_diff_eq!(moved[0] - after[0], 30.0, epsilon = 1e-9);
+    assert_abs_diff_eq!(moved[1] - after[1], -5.0, epsilon = 1e-9);
+}
+
+#[test]
+fn grid_spacing_is_round_and_wide_enough() {
+    for (scale, expected) in [(1000.0, 0.02), (400.0, 0.05), (200.0, 0.1), (2.0, 10.0)] {
+        let cam = Camera {
+            center: [0.0, 0.0],
+            scale,
+        };
+        assert_abs_diff_eq!(cam.grid_spacing(20.0), expected, epsilon = 1e-12);
+    }
+}
+
+#[test]
+fn channels_are_found_by_label() {
+    let doc = demo();
+    let c = doc.channel_by_label("y2'").unwrap();
+    assert_eq!(doc.label(c), "y2'");
+    assert_eq!(doc.channel_by_label("x99"), None);
 }

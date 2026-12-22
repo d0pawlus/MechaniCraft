@@ -34,57 +34,47 @@ pub struct Document {
     pub warnings: Vec<String>,
 }
 
-/// Imports `bytes` as a SAM project and runs kinematics and kinetostatics.
-///
-/// Import errors and analysis setup errors are returned as [`LoadError`].
-/// When only the loads cannot be imported (e.g. external torques), the
-/// mechanism is still shown without forces. A kinematic or kinetostatic
-/// failure part way through the motion keeps the states solved so far. Both
-/// cases add a message to [`Document::warnings`].
-pub fn load(name: &str, bytes: &[u8]) -> Result<Document, LoadError> {
-    let mut warnings = Vec::new();
-    let (project, has_loads) = import(bytes, &mut warnings)?;
-    let trajectory = analyze(&project.mechanism)?;
-    if let Some(err) = &trajectory.failure {
-        warnings.push(format!(
-            "kinematics stopped after {} states: {err}",
-            trajectory.states.len()
-        ));
-    }
-    let forces = if has_loads {
-        solve_forces(&project, &trajectory, &mut warnings)
-    } else {
-        None
-    };
-    let scene = Scene::from_mechanism(&project.mechanism);
-    let bounds = trajectory_bounds(&scene, &trajectory);
-    Ok(Document {
-        name: name.to_owned(),
-        project,
-        trajectory,
-        forces,
-        scene,
-        bounds,
-        warnings,
-    })
+/// A project with what is known about how completely it was read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Imported {
+    pub project: Project,
+    /// Set when the file has loads that cannot be represented: `project` then
+    /// has none, and the message says why.
+    pub loads_skipped: Option<String>,
 }
 
-/// Full project, or the mechanism alone with empty loads when only the loads
-/// are unsupported; the flag tells whether the loads were imported.
-fn import(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Project, bool), LoadError> {
+impl From<Project> for Imported {
+    fn from(project: Project) -> Self {
+        Self {
+            project,
+            loads_skipped: None,
+        }
+    }
+}
+
+/// Imports `bytes` as a SAM project and runs kinematics and kinetostatics.
+/// See [`read_sam`] and [`Document::analyze`].
+pub fn load(name: &str, bytes: &[u8]) -> Result<Document, LoadError> {
+    Document::analyze(name, read_sam(bytes)?)
+}
+
+/// Reads a SAM project without analysing it.
+///
+/// When only the loads cannot be imported (e.g. external torques), the
+/// mechanism is returned without loads, see [`Imported::loads_skipped`].
+pub fn read_sam(bytes: &[u8]) -> Result<Imported, LoadError> {
     match import_project(bytes) {
-        Ok(project) => Ok((project, true)),
+        Ok(project) => Ok(project.into()),
         Err(load_err) => {
             // Report the original error when the mechanism itself is invalid.
             let mechanism = import_sam(bytes).map_err(|_| load_err.clone())?;
-            warnings.push(format!(
-                "loads not imported, forces not computed: {load_err}"
-            ));
-            let project = Project {
-                mechanism,
-                loads: Loads::default(),
-            };
-            Ok((project, false))
+            Ok(Imported {
+                project: Project {
+                    mechanism,
+                    loads: Loads::default(),
+                },
+                loads_skipped: Some(load_err.to_string()),
+            })
         }
     }
 }
@@ -112,6 +102,45 @@ fn solve_forces(
 }
 
 impl Document {
+    /// Runs kinematics and kinetostatics.
+    ///
+    /// Analysis setup errors are returned as [`LoadError`]. A kinematic or
+    /// kinetostatic failure part way through the motion keeps the states
+    /// solved so far and adds a message to [`Document::warnings`]. Forces are
+    /// not computed when the loads were skipped on import.
+    pub fn analyze(name: &str, imported: Imported) -> Result<Self, LoadError> {
+        let Imported {
+            project,
+            loads_skipped,
+        } = imported;
+        let mut warnings = Vec::new();
+        if let Some(why) = &loads_skipped {
+            warnings.push(format!("loads not imported, forces not computed: {why}"));
+        }
+        let trajectory = analyze(&project.mechanism)?;
+        if let Some(err) = &trajectory.failure {
+            warnings.push(format!(
+                "kinematics stopped after {} states: {err}",
+                trajectory.states.len()
+            ));
+        }
+        let forces = match loads_skipped {
+            None => solve_forces(&project, &trajectory, &mut warnings),
+            Some(_) => None,
+        };
+        let scene = Scene::from_mechanism(&project.mechanism);
+        let bounds = trajectory_bounds(&scene, &trajectory);
+        Ok(Document {
+            name: name.to_owned(),
+            project,
+            trajectory,
+            forces,
+            scene,
+            bounds,
+            warnings,
+        })
+    }
+
     /// Number of solved kinematic states (animation frames).
     pub fn frame_count(&self) -> usize {
         self.trajectory.states.len()

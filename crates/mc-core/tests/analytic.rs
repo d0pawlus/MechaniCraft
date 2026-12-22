@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use approx::assert_abs_diff_eq;
-use mc_core::{Mechanism, MechanismBuilder, SolveError, State, analyze};
+use mc_core::{Mechanism, MechanismBuilder, SolveError, State, analyze, check_start};
 use mc_motion::{InputLaw, Segment};
 
 fn law(duration: f64, steps: u32) -> InputLaw {
@@ -326,4 +326,54 @@ fn inverted_slider_crank_matches_analytic() {
         assert_abs_diff_eq!(s_dot_solved, s_dot, epsilon = 1e-8);
     }
     assert!(max_s_dot > 1e-2, "slider rate is suspiciously small");
+}
+
+// --- check_start ----------------------------------------------------------
+
+#[test]
+fn check_start_accepts_a_solvable_mechanism() {
+    let mech = slider_crank(0.5, law(1.0, 36), true);
+    assert_eq!(check_start(&mech), Ok(()));
+}
+
+#[test]
+fn check_start_reports_missing_input_and_support() {
+    let mut no_input = slider_crank(0.5, law(1.0, 36), true);
+    no_input.inputs.clear();
+    assert_eq!(check_start(&no_input), Err(SolveError::NoInputs));
+
+    let loose = slider_crank(0.5, law(1.0, 36), false);
+    assert!(matches!(
+        check_start(&loose),
+        Err(SolveError::NotSquare { equations, unknowns }) if unknowns == equations + 1
+    ));
+}
+
+/// A driven beam between two pinned nodes (two constraints too many) and two
+/// loose beams hanging from node 1 (two free rotations): the counts match,
+/// but the system cannot be solved.
+#[test]
+fn check_start_detects_singular_system_with_matching_counts() {
+    let mut b = MechanismBuilder::new();
+    b.node(1, 0.0, 0.0, true, true)
+        .node(2, 1.0, 0.0, true, true)
+        .node(3, 0.0, 1.0, false, false)
+        .node(4, 0.0, 2.0, false, false)
+        .angle(1001, 0.0, false)
+        .angle(1002, 0.0, false)
+        .angle(1003, PI / 2.0, false)
+        .angle(1004, PI / 2.0, false)
+        .angle(1005, PI / 2.0, false)
+        .angle(1006, PI / 2.0, false)
+        .angle(1007, 0.0, true)
+        .beam(1, 1, 2, 1001, 1002)
+        .beam(2, 1, 3, 1003, 1004)
+        .beam(3, 3, 4, 1005, 1006)
+        .rot_motor(4, 1007, 1001, false)
+        .input(4, law(1.0, 4));
+    let mech = b.build().unwrap();
+    assert_eq!(
+        check_start(&mech),
+        Err(SolveError::Singular { step: 0, t: 0.0 })
+    );
 }

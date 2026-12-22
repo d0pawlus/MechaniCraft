@@ -4,10 +4,14 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 
 > Projekt clean-room: nie zawiera kodu, zasobów ani plików przykładowych innych programów. Import plików `.SAM` (SAM 8.5) służy wyłącznie interoperacyjności.
 
-## Stan: faza 3, podgląd
+## Stan: faza 4, edytor
+- Edytor w `mcraft-view` (tryb Edit): rysowanie belek i suwaków przeciąganiem z przyciąganiem do węzłów i siatki, podpory, napędy, masy, grawitacja, połączenia sztywne, cofanie i ponawianie. Pasek na dole mówi, czego brakuje do ruchu; niedokończony mechanizm też można zapisać.
+- Własny format `.mcraft` (JSON z numerem wersji). Plik `.SAM` otwiera się do edycji, ale zapis tworzy zawsze nowy `.mcraft`.
+
+Faza 3:
 - Podgląd `mcraft-view` (desktop i przeglądarka, egui): wczytanie `.SAM` (okno wyboru lub przeciągnięcie pliku), animacja mechanizmu z podporami, wykres wybranego kanału z linią bieżącego czasu (klik w wykres przewija animację), tor wybranego węzła. Na starcie otwiera się wbudowany korbowód (`fixtures/demo/slider-crank.sam`).
 
-Wcześniej (faza 1 i 2):
+Faza 1 i 2:
 - Elementy: belka (także jako siłownik liniowy), suwak, przegub (`HINGE`), napęd obrotowy (`ROTMOTOR`), podpory x/y/kąt.
 - Ruch wejściowy: liniowy (wiele segmentów).
 - Wyniki: położenia, prędkości i przyspieszenia wszystkich współrzędnych (Newton-Raphson).
@@ -16,6 +20,7 @@ Wcześniej (faza 1 i 2):
 - Import `.SAM` (podzbiór); nieobsługiwana treść daje czytelny błąd z numerem linii.
 
 Ograniczenia (szczegóły i plan prac w [backlogu](docs/backlog.md)):
+- Tablic sił nie da się jeszcze edytować (są zachowywane), a dwóch istniejących węzłów nie da się scalić.
 - Bezwładność obrotowa suwaka może dać błąd osobliwości dla konfiguracji, która fizycznie jest regularna (suwak przechodzi przez węzeł o zerowej długości).
 - Brak pełnych testów części ścieżek błędów kinetostatyki i importu obciążeń.
 - Przy błędzie solvera sił `analyze --forces` zapisuje wynik częściowy (kod wyjścia `2`).
@@ -27,9 +32,9 @@ cargo run -p mc-cli -- analyze projekt.sam -o wyniki.csv
 cargo run -p mc-cli -- analyze projekt.sam --nodes 3
 cargo run -p mc-cli -- analyze projekt.sam --forces
 cargo run -p mc-cli -- check katalog_z_projektami
-cargo run -p mc-app --release            # podgląd na desktopie
+cargo run -p mc-app --release            # edytor i podgląd na desktopie
 ```
-Podgląd w przeglądarce (cel `wasm32-unknown-unknown` i `wasm-bindgen-cli` w wersji z `Cargo.lock`):
+Wersja w przeglądarce (cel `wasm32-unknown-unknown` i `wasm-bindgen-cli` w wersji z `Cargo.lock`):
 ```bash
 cargo build -p mc-app --release --target wasm32-unknown-unknown
 wasm-bindgen --target web --no-typescript --out-dir web target/wasm32-unknown-unknown/release/mcraft-view.wasm
@@ -48,7 +53,8 @@ Kody wyjścia `analyze`: `0` pełny wynik, `2` wynik częściowy kinematyki lub 
 | `mc-kineto` | model obciążeń, siły uogólnione, solver kinetostatyki |
 | `mc-samfile` | parser i import plików SAM ASCII |
 | `mc-view` | model widoku bez GUI: dokument, geometria klatki, odtwarzanie, kanały, tor węzła |
-| `mc-app` | podgląd `mcraft-view` (eframe/egui, desktop i WASM) |
+| `mc-edit` | edycja bez GUI: szkic, operacje, narzędzia rysowania, cofanie, format `.mcraft` |
+| `mc-app` | edytor i podgląd `mcraft-view` (eframe/egui, desktop i WASM) |
 | `mc-cli` | narzędzie `mcraft` |
 
 Testy na przykładach SAM czytają je z `SAM_EXAMPLES_DIR` (domyślnie `C:\Users\Public\Documents\Sam\Examples`) i pomijają się, gdy katalogu nie ma.
@@ -58,4 +64,5 @@ Testy na przykładach SAM czytają je z `SAM_EXAMPLES_DIR` (domyślnie `C:\Users
 - [Plan fazy 1](docs/superpowers/plans/2026-11-08-phase1-kinematic-core.md)
 - [Plan fazy 2](docs/superpowers/plans/2026-11-09-phase2-kinetostatics.md)
 - [Plan fazy 3](docs/superpowers/plans/2026-11-19-phase3-viewer.md)
-- [Backlog fazy 1](docs/backlog-phase1.md) i [backlog fazy 2](docs/backlog.md)
+- [Projekt fazy 4](docs/superpowers/specs/2026-12-22-phase4-editor-design.md) i [plan fazy 4](docs/superpowers/plans/2026-12-22-phase4-editor.md)
+- [Backlog fazy 1](docs/backlog-phase1.md) i [backlog kolejnych faz](docs/backlog.md)
