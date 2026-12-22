@@ -5,7 +5,7 @@
 Uwagi z review kinetostatyki; pozostałe są już zrobione.
 
 - `crates/mc-kineto/src/solve.rs`: `ForceTrajectory::stress` przeszukuje `stresses` liniowo przy każdym wywołaniu. Przy bardzo dużych mechanizmach warto dodać indeks.
-- `crates/mc-samfile/src/import.rs`, `read_force`: tabela krótsza niż zapowiada `TABLE:<n>` jest odrzucana. Znaczenie `n` sprawdzić na przykładach SAM (Windows). Numer linii błędnego wiersza zakłada, że wiersze idą bezpośrednio po `TABLE`.
+- `crates/mc-samfile/src/import.rs`, `read_force`: liczba z `TABLE:<n>` nie jest sprawdzana, więc ucięta tabela przechodzi bez komunikatu. Najpierw ustalić na przykładach SAM (Windows), czy `n` to liczba wierszy. Numer linii błędnego wiersza zakłada, że wiersze idą bezpośrednio po `TABLE`.
 - `crates/mc-samfile/tests`: lista przykładów jest w dwóch plikach. Zaostrzone testy bilansu mocy na przykładach uruchomić na Windows; na macOS same się pomijają.
 
 ## Faza 3

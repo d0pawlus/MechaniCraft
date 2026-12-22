@@ -398,14 +398,6 @@ fn read_force(block: &SamNode, nr: u32) -> Result<Option<NodalForce>, ImportErro
         key: "TABLE".to_owned(),
         line: any.line,
     })?;
-    if (table.value.trim().parse::<usize>()).is_ok_and(|n| n > table.rows.len()) {
-        // The file announces more rows than it has.
-        return Err(SamError::BadNumber {
-            key: "TABLE".to_owned(),
-            line: table.line,
-        }
-        .into());
-    }
     let mut rows = Vec::with_capacity(table.rows.len());
     for (index, text) in table.rows.iter().enumerate() {
         let bad = || SamError::BadNumber {
@@ -1038,7 +1030,7 @@ ENDSAM
     }
 
     #[test]
-    fn bad_and_missing_table_rows_name_their_line() {
+    fn bad_table_rows_name_their_line() {
         let bad_line = |text: &str| match import_project(text.as_bytes()) {
             Err(ImportError::Sam(SamError::BadNumber { key, line })) => {
                 assert_eq!(key, "TABLE");
@@ -1049,9 +1041,6 @@ ENDSAM
         let good = force_block(0, 0, 2, "X");
         let text = with_node3(&good.replacen("2 5 0.5", "2 5", 1));
         assert_eq!(bad_line(&text), line_of(&text, "     2 5"));
-        // Three rows announced, two present.
-        let text = with_node3(&good.replacen("TABLE:2", "TABLE:3", 1));
-        assert_eq!(bad_line(&text), line_of(&text, "    TABLE:3"));
     }
 
     #[test]

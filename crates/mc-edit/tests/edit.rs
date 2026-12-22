@@ -1391,3 +1391,44 @@ fn a_straight_track_closes_to_a_loop_and_is_saved() {
     let curve = s.track_curve(nr);
     assert_ne!(curve.first(), curve.last());
 }
+
+#[test]
+fn a_track_that_ends_at_its_node_can_be_closed() {
+    let mut s = demo();
+    let node = s.links[0].nodes[1];
+    let nr = s.add_track(node, [0.0, -0.05]).unwrap();
+    s.extend_track(nr, false).unwrap();
+    s.remove_track_point(nr, 3).unwrap();
+    for left in [3, 2] {
+        assert_eq!(s.track_points(nr).len(), left);
+        let mut closed = s.clone();
+        closed.set_track_closed(nr, true).unwrap();
+        assert_eq!(closed.track_points(nr).len(), 4, "a round loop");
+        assert_consistent(&closed);
+        s.remove_track_point(nr, 0).unwrap();
+    }
+}
+
+#[test]
+fn a_node_is_not_joined_with_the_link_that_carries_its_track_or_rack() {
+    let mut s = four_bar();
+    let node = s.add_link(
+        LinkShape::Beam,
+        End::Point([0.0, 1.0]),
+        End::Point([1.0, 1.0]),
+    );
+    let node = s.link(node.unwrap()).unwrap().nodes[0];
+    let end = s.link(2).unwrap().nodes[0];
+    let mut on_track = s.clone();
+    let track = on_track.add_track(node, [0.5, 1.5]).unwrap();
+    on_track.edit_track(track, |t| t.body = Some(2)).unwrap();
+    assert_eq!(
+        on_track.merge_nodes(node, end),
+        Err(EditError::NodesJoined(node, end))
+    );
+    s.add_rack(node, 2).unwrap();
+    assert_eq!(
+        s.merge_nodes(node, end),
+        Err(EditError::NodesJoined(node, end))
+    );
+}
