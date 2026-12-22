@@ -1,10 +1,12 @@
 //! Time series that can be plotted: coordinates and their derivatives,
 //! driving forces and power, lengths and forces of connectors.
 
-use mc_core::{CoordId, CoordLabel};
-use mc_kineto::ConnectorLaw;
+use mc_core::{CoordId, CoordLabel, Mechanism, Trajectory};
+use mc_kineto::{ConnectorLaw, ForceState, ForceTrajectory, Loads};
+use mc_samfile::Project;
 
 use crate::document::Document;
+use crate::formula::{Formula, FormulaError};
 
 /// Which time derivative of a coordinate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,40 +44,59 @@ pub enum Channel {
     },
     /// Force or torque of connector `i`, positive when it pulls.
     ConnectorForce(usize),
+    /// Force or torque that the support exerts on a fixed coordinate.
+    Reaction(CoordId),
+}
+
+impl Channel {
+    /// Whether it needs the kinetostatic results.
+    pub fn is_force(self) -> bool {
+        match self {
+            Self::Coord { .. } | Self::Connector { .. } => false,
+            Self::Driving(_) | Self::Power(_) | Self::ConnectorForce(_) | Self::Reaction(_) => true,
+        }
+    }
+}
+
+/// Results of an analysis from which channels are read.
+#[derive(Debug, Clone, Copy)]
+pub struct Results<'a> {
+    pub mechanism: &'a Mechanism,
+    pub loads: &'a Loads,
+    pub trajectory: &'a Trajectory,
+    pub forces: Option<&'a ForceTrajectory>,
+}
+
+/// What a name in a formula stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quantity {
+    Time,
+    Channel(Channel),
 }
 
 impl Document {
-    /// Channels in display order: free coordinates (each with value, rate and
-    /// acceleration), then length and force of every connector, then driving
-    /// force and power of every input when forces are available. Fixed coordinates are constant and left out.
+    pub fn results(&self) -> Results<'_> {
+        Results::new(&self.project, &self.trajectory, self.forces.as_ref())
+    }
+
+    /// See [`Results::channels`].
     pub fn channels(&self) -> Vec<Channel> {
-        let coords = self
-            .project
-            .mechanism
-            .coords
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| !c.fixed && !matches!(c.label, CoordLabel::Internal(_)))
-            .flat_map(|(i, _)| {
-                Derivative::ALL.map(|derivative| Channel::Coord {
-                    id: CoordId(i),
-                    derivative,
-                })
-            });
-        let n_inputs = match &self.forces {
-            Some(_) => self.project.mechanism.inputs.len(),
-            None => 0,
-        };
-        let forces = (0..n_inputs).flat_map(|i| [Channel::Driving(i), Channel::Power(i)]);
-        let connectors = self.project.loads.connectors.iter().enumerate();
-        let connectors = connectors.flat_map(|(index, c)| {
-            let acts = self.forces.is_some() && c.law != ConnectorLaw::Sensor;
-            Derivative::ALL
-                .map(|derivative| Channel::Connector { index, derivative })
-                .into_iter()
-                .chain(acts.then_some(Channel::ConnectorForce(index)))
-        });
-        coords.chain(connectors).chain(forces).collect()
+        self.results().channels()
+    }
+
+    /// See [`Results::label`].
+    pub fn label(&self, channel: Channel) -> String {
+        self.results().label(channel)
+    }
+
+    /// See [`Results::channel_by_label`].
+    pub fn channel_by_label(&self, label: &str) -> Option<Channel> {
+        self.results().channel_by_label(label)
+    }
+
+    /// See [`Results::samples`].
+    pub fn samples(&self, channel: Channel) -> Vec<[f64; 2]> {
+        self.results().samples(channel)
     }
 
     /// Channel shown when a document opens: x of the highest-numbered node
@@ -110,24 +131,83 @@ impl Document {
         };
         Some(Channel::Coord { id, derivative })
     }
+}
+
+impl<'a> Results<'a> {
+    pub fn new(
+        project: &'a Project,
+        trajectory: &'a Trajectory,
+        forces: Option<&'a ForceTrajectory>,
+    ) -> Self {
+        Self {
+            mechanism: &project.mechanism,
+            loads: &project.loads,
+            trajectory,
+            forces,
+        }
+    }
+
+    /// Channels in display order: free coordinates (each with value, rate and
+    /// acceleration), then length and force of every connector, then, when
+    /// forces are available, driving force and power of every input and the
+    /// reactions. Fixed coordinates are constant and left out.
+    pub fn channels(&self) -> Vec<Channel> {
+        let has_forces = self.forces.is_some();
+        let connectors = self.loads.connectors.iter().enumerate();
+        let connectors = connectors.flat_map(|(index, c)| {
+            let acts = has_forces && c.law != ConnectorLaw::Sensor;
+            Derivative::ALL
+                .map(|derivative| Channel::Connector { index, derivative })
+                .into_iter()
+                .chain(acts.then_some(Channel::ConnectorForce(index)))
+        });
+        let n_inputs = if has_forces {
+            self.mechanism.inputs.len()
+        } else {
+            0
+        };
+        let forces = (0..n_inputs).flat_map(|i| [Channel::Driving(i), Channel::Power(i)]);
+        let reactions = self.coords(true).filter(|_| has_forces);
+        self.coord_channels(false)
+            .chain(connectors)
+            .chain(forces)
+            .chain(reactions.map(Channel::Reaction))
+            .collect()
+    }
+
+    /// Coordinates that are fixed or free, without those of the solver.
+    fn coords(&self, fixed: bool) -> impl Iterator<Item = CoordId> + 'a {
+        let coords = self.mechanism.coords.iter().enumerate();
+        coords
+            .filter(move |(_, c)| c.fixed == fixed && !matches!(c.label, CoordLabel::Internal(_)))
+            .map(|(i, _)| CoordId(i))
+    }
+
+    fn coord_channels(&self, fixed: bool) -> impl Iterator<Item = Channel> + 'a {
+        self.coords(fixed)
+            .flat_map(|id| Derivative::ALL.map(|derivative| Channel::Coord { id, derivative }))
+    }
 
     /// Short label: `x3`, `y2'` (velocity), `A1001''` (acceleration),
     /// `DRV3` and `PWR3` (driving force and power of the input on element 3,
     /// as in the CLI output), `E7` and `F7` (length or rotation, and force of
-    /// connector 7).
+    /// connector 7), `RX1`, `RY1` and `RA5` (reactions on node 1 and angle 5).
     pub fn label(&self, channel: Channel) -> String {
-        let mech = &self.project.mechanism;
+        let name = |id: CoordId, [x, y, a]: [&str; 3]| {
+            let coord = self.mechanism.coords.get(id.0);
+            match coord.map(|c| c.label) {
+                Some(CoordLabel::NodeX(nr)) => format!("{x}{nr}"),
+                Some(CoordLabel::NodeY(nr)) => format!("{y}{nr}"),
+                Some(CoordLabel::Angle(nr)) => format!("{a}{nr}"),
+                Some(CoordLabel::Internal(nr)) => format!("I{nr}"),
+                None => format!("?{}", id.0),
+            }
+        };
         match channel {
             Channel::Coord { id, derivative } => {
-                let name = match mech.coords.get(id.0).map(|c| c.label) {
-                    Some(CoordLabel::NodeX(nr)) => format!("x{nr}"),
-                    Some(CoordLabel::NodeY(nr)) => format!("y{nr}"),
-                    Some(CoordLabel::Angle(nr)) => format!("A{nr}"),
-                    Some(CoordLabel::Internal(nr)) => format!("I{nr}"),
-                    None => format!("?{}", id.0),
-                };
-                format!("{name}{}", derivative.suffix())
+                format!("{}{}", name(id, ["x", "y", "A"]), derivative.suffix())
             }
+            Channel::Reaction(id) => name(id, ["RX", "RY", "RA"]),
             Channel::Driving(i) => format!("DRV{}", input_nr(self, i)),
             Channel::Power(i) => format!("PWR{}", input_nr(self, i)),
             Channel::Connector { index, derivative } => {
@@ -137,12 +217,58 @@ impl Document {
         }
     }
 
-    /// The channel with `label`, if this document has one. Coordinate ids
-    /// change when a mechanism is edited, labels do not.
+    /// The channel with `label`, if there is one. Coordinate ids change when a
+    /// mechanism is edited, labels do not.
     pub fn channel_by_label(&self, label: &str) -> Option<Channel> {
         self.channels()
             .into_iter()
             .find(|&c| self.label(c) == label)
+    }
+
+    /// Values of `formula` at every time for which all its channels have one.
+    pub fn formula_samples(&self, formula: &Formula) -> Result<Vec<[f64; 2]>, FormulaError> {
+        let names = formula.names().iter();
+        let quantities: Vec<Quantity> =
+            names.map(|n| self.quantity(n)).collect::<Result<_, _>>()?;
+        Ok(self.evaluate(formula, &quantities))
+    }
+
+    /// What `name` stands for in a formula: the time `t` or a channel. Fixed
+    /// coordinates count too.
+    pub fn quantity(&self, name: &str) -> Result<Quantity, FormulaError> {
+        if name == "t" {
+            return Ok(Quantity::Time);
+        }
+        let mut channels = self.channels().into_iter().chain(self.coord_channels(true));
+        channels
+            .find(|&c| self.label(c) == name)
+            .map(Quantity::Channel)
+            .ok_or_else(|| FormulaError::UnknownName(name.to_owned()))
+    }
+
+    /// Like [`Results::formula_samples`] with names already looked up, for
+    /// repeated use with mechanisms of the same structure.
+    pub fn evaluate(&self, formula: &Formula, quantities: &[Quantity]) -> Vec<[f64; 2]> {
+        let columns: Vec<Option<Vec<[f64; 2]>>> = quantities
+            .iter()
+            .map(|q| match q {
+                Quantity::Time => None,
+                Quantity::Channel(c) => Some(self.samples(*c)),
+            })
+            .collect();
+        let mut values = vec![0.0; columns.len()];
+        let states = self.trajectory.states.iter().enumerate();
+        states
+            .map_while(|(i, state)| {
+                for (value, column) in values.iter_mut().zip(&columns) {
+                    *value = match column {
+                        None => state.t,
+                        Some(samples) => samples.get(i)?[1],
+                    };
+                }
+                Some([state.t, formula.eval(&values)])
+            })
+            .collect()
     }
 
     /// `(t, value)` samples of `channel`; empty when the data is missing.
@@ -163,16 +289,17 @@ impl Document {
                 .collect(),
             Channel::Driving(i) => self.force_samples(|f| f.driving.get(i).copied()),
             Channel::Power(i) => self.force_samples(|f| f.power.get(i).copied()),
+            Channel::Reaction(id) => self.force_samples(|f| f.reactions.get(id.0).copied()),
             Channel::ConnectorForce(i) => self.force_samples(|f| f.connectors.get(i).copied()),
             Channel::Connector { index, derivative } => {
-                let Some(connector) = self.project.loads.connectors.get(index) else {
+                let Some(connector) = self.loads.connectors.get(index) else {
                     return Vec::new();
                 };
                 self.trajectory
                     .states
                     .iter()
                     .map_while(|s| {
-                        let mech = &self.project.mechanism;
+                        let mech = self.mechanism;
                         let m = connector.between.measure(mech, &s.q, &s.qd, &s.qdd)?;
                         let v = match derivative {
                             Derivative::Value => m.value,
@@ -186,8 +313,8 @@ impl Document {
         }
     }
 
-    fn force_samples(&self, pick: impl Fn(&mc_kineto::ForceState) -> Option<f64>) -> Vec<[f64; 2]> {
-        let Some(forces) = &self.forces else {
+    fn force_samples(&self, pick: impl Fn(&ForceState) -> Option<f64>) -> Vec<[f64; 2]> {
+        let Some(forces) = self.forces else {
             return Vec::new();
         };
         forces
@@ -198,15 +325,12 @@ impl Document {
     }
 }
 
-fn connector_nr(doc: &Document, i: usize) -> String {
-    let connector = doc.project.loads.connectors.get(i);
+fn connector_nr(results: &Results, i: usize) -> String {
+    let connector = results.loads.connectors.get(i);
     connector.map_or_else(|| format!("?{i}"), |c| c.nr.to_string())
 }
 
-fn input_nr(doc: &Document, i: usize) -> String {
-    doc.project
-        .mechanism
-        .inputs
-        .get(i)
-        .map_or_else(|| format!("?{i}"), |inp| inp.element_nr.to_string())
+fn input_nr(results: &Results, i: usize) -> String {
+    let input = results.mechanism.inputs.get(i);
+    input.map_or_else(|| format!("?{i}"), |inp| inp.element_nr.to_string())
 }

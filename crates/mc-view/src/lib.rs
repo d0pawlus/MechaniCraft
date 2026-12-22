@@ -8,14 +8,16 @@
 
 mod channels;
 mod document;
+mod formula;
 mod gears;
 mod playback;
 mod scene;
 mod tracks;
 mod transform;
 
-pub use channels::{Channel, Derivative};
+pub use channels::{Channel, Derivative, Quantity, Results};
 pub use document::{Document, Imported, LoadError, load, read_sam};
+pub use formula::{Formula, FormulaError, segment_distance};
 pub use gears::{BeltKind, GearPose, WheelPose};
 pub use playback::Playback;
 pub use scene::{Bounds, LinkKind, LinkSegment, Scene, SceneLink, SceneNode};
