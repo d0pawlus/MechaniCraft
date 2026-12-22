@@ -114,7 +114,7 @@ fn examples_power_balance() {
         };
         let (mech, loads) = (&project.mechanism, &project.loads);
         for (k, (fs, s)) in forces.states.iter().zip(&traj.states).enumerate() {
-            let f_app = applied_forces(mech, loads, s.t, &s.q);
+            let f_app = applied_forces(mech, loads, s.t, &s.q, &s.qd);
             let f_in = inertia_forces(mech, loads, &s.q, &s.qd, &s.qdd);
             let terms: Vec<f64> = (0..s.qd.len())
                 .map(|c| s.qd[c] * (f_in[c] - f_app[c]))

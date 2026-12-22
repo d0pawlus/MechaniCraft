@@ -25,6 +25,9 @@ fn harness(app: ViewerApp) -> Ui {
 }
 
 fn press(h: &mut Ui, label: &str) {
+    // The panel can be longer than the window.
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(30);
     h.get_by_label(label).click();
     h.run_steps(3);
 }
@@ -623,4 +626,62 @@ fn nothing_replaces_the_project_while_a_file_dialog_is_open() {
     h.run_steps(2);
     press(&mut h, "New");
     assert_eq!(h.state().name, NEW_NAME);
+}
+
+// --- springs and loads -------------------------------------------------------
+
+#[test]
+fn drawn_spring_becomes_a_damper_with_plots() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    press(&mut h, "Spring");
+    drag(&mut h, [0.15, 0.15], [0.3, 0.2]);
+    let nr = h.state().editor.sketch().connectors[0].nr;
+    h.get_by_label("Kind").click();
+    h.run_steps(3);
+    h.get_by_label("Damper").click();
+    h.run_steps(3);
+    let law = &h.state().editor.sketch().connectors[0].law;
+    assert!(
+        matches!(law, mc_edit::ConnectorLaw::Damper { .. }),
+        "{law:?}"
+    );
+
+    press(&mut h, "View");
+    let doc = h.state().doc.as_ref().expect("runs");
+    let force = doc.channel_by_label(&format!("F{nr}")).expect("plotted");
+    let speed = doc.channel_by_label(&format!("E{nr}'")).expect("plotted");
+    for (f, v) in doc.samples(force).iter().zip(doc.samples(speed)) {
+        assert!((f[1] - 10.0 * v[1]).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn rotary_spring_is_added_from_the_link_and_found_again() {
+    let mut h = demo_drive();
+    press(&mut h, "Add rotary spring");
+    press(&mut h, "To ground");
+    let nr = h.state().editor.sketch().connectors[0].nr;
+    h.get_by_label(&format!("Rotary spring {nr}"));
+    let selection = h.state().canvas.selection(h.state().editor.sketch());
+    assert_eq!(selection, Some(mc_edit::Selection::Connector(nr)));
+    press(&mut h, "Delete");
+    assert!(h.state().editor.sketch().connectors.is_empty());
+}
+
+#[test]
+fn forces_and_torques_get_rows_and_can_be_removed() {
+    let mut h = demo_drive();
+    press(&mut h, "Add torque");
+    press(&mut h, "Add row");
+    assert_eq!(h.state().editor.sketch().torques[0].rows.len(), 2);
+
+    let before = h.state().editor.sketch().forces.len();
+    let node = Some(mc_edit::Selection::Node(2));
+    h.state_mut().canvas.select(node);
+    h.run_steps(3);
+    press(&mut h, "Add force");
+    assert_eq!(h.state().editor.sketch().forces.len(), before + 1);
+    press(&mut h, "Remove");
+    assert_eq!(h.state().editor.sketch().forces.len(), before);
 }

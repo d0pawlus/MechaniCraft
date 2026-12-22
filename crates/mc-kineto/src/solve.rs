@@ -37,6 +37,8 @@ pub struct ForceState {
     /// Reaction on each coordinate (exactly 0.0 on free coordinates):
     /// force or moment exerted by the support on the mechanism.
     pub reactions: Vec<f64>,
+    /// Force of every connector in `Loads::connectors`, positive when it pulls.
+    pub connectors: Vec<f64>,
 }
 
 /// Force results for a trajectory.
@@ -71,6 +73,8 @@ pub enum KinetoError {
     StateLength { step: usize },
     #[error("singular equilibrium system at step {step} (t = {t})")]
     Singular { step: usize, t: f64 },
+    #[error("gas spring {nr} is compressed too far at step {step} (t = {t})")]
+    Compressed { nr: u32, step: usize, t: f64 },
 }
 
 /// Computes stresses, driving forces, power and reactions for every state of
@@ -106,9 +110,22 @@ pub fn kinetostatics(
     };
 
     for (step, s) in traj.states.iter().enumerate() {
+        let connectors: Vec<f64> = loads
+            .connectors
+            .iter()
+            .map(|c| c.force(mech, &s.q, &s.qd).unwrap_or(0.0))
+            .collect();
+        if let Some(i) = connectors.iter().position(|f| !f.is_finite()) {
+            out.failure = Some(KinetoError::Compressed {
+                nr: loads.connectors[i].nr,
+                step,
+                t: s.t,
+            });
+            break;
+        }
         let d = sys.full_jacobian(&s.q);
         let jac = d.select_columns(free);
-        let f_app = applied_forces(mech, loads, s.t, &s.q);
+        let f_app = applied_forces(mech, loads, s.t, &s.q, &s.qd);
         let f_in = inertia_forces(mech, loads, &s.q, &s.qd, &s.qdd);
         let rhs = DVector::from_iterator(free.len(), free.iter().map(|&c| f_app[c] - f_in[c]));
 
@@ -147,6 +164,7 @@ pub fn kinetostatics(
             driving,
             power,
             reactions,
+            connectors,
         });
     }
     Ok(out)

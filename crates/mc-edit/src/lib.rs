@@ -6,12 +6,14 @@
 //! [`from_json`] read and write `.mcraft` files.
 
 mod canvas;
+mod connector;
 mod editor;
 mod format;
 mod ops;
 mod sketch;
 
-pub use canvas::{Canvas, Selection, Snap, Tool};
+pub use canvas::{Canvas, DraftKind, Selection, Snap, Tool};
+pub use connector::{Between, Connector, ConnectorLaw, Torque};
 pub use editor::{Editor, MergeKey};
 pub use format::{FormatError, from_json, to_json};
 pub use ops::{Drive, DriveKind, End};

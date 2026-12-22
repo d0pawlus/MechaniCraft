@@ -12,6 +12,8 @@ pub enum Tool {
     Select,
     Beam,
     Slider,
+    /// Drag between two nodes to connect them with a spring.
+    Spring,
     /// Click a node to change its support.
     Support,
     /// Click a link to drive it.
@@ -23,6 +25,14 @@ pub enum Tool {
 pub enum Selection {
     Node(u32),
     Link(u32),
+    Connector(u32),
+}
+
+/// What a drag draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftKind {
+    Link(LinkShape),
+    Spring,
 }
 
 /// Snapping in model units; the app derives it from the zoom.
@@ -49,10 +59,10 @@ impl Snap {
     }
 }
 
-/// A link being drawn.
+/// A link or spring being drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Draft {
-    shape: LinkShape,
+    kind: DraftKind,
     from: End,
     to: [f64; 2],
 }
@@ -76,6 +86,7 @@ impl Canvas {
         self.selection.filter(|s| match *s {
             Selection::Node(nr) => sketch.node(nr).is_some(),
             Selection::Link(nr) => sketch.link(nr).is_some(),
+            Selection::Connector(nr) => sketch.connector(nr).is_some(),
         })
     }
 
@@ -83,9 +94,10 @@ impl Canvas {
     /// the tool, so the caller can move the view instead.
     pub fn press(&mut self, editor: &Editor, p: [f64; 2], snap: Snap) -> bool {
         self.cancel();
-        let shape = match self.tool {
-            Tool::Beam => LinkShape::Beam,
-            Tool::Slider => LinkShape::Slider,
+        let kind = match self.tool {
+            Tool::Beam => DraftKind::Link(LinkShape::Beam),
+            Tool::Slider => DraftKind::Link(LinkShape::Slider),
+            Tool::Spring => DraftKind::Spring,
             Tool::Select => {
                 let node = node_at(editor.sketch(), p, snap.radius);
                 if let Some(nr) = node {
@@ -98,7 +110,7 @@ impl Canvas {
         };
         let from = end_at(editor.sketch(), p, snap);
         self.draft = Some(Draft {
-            shape,
+            kind,
             from,
             to: position(editor.sketch(), from).unwrap_or(p),
         });
@@ -142,8 +154,14 @@ impl Canvas {
         if draft.from == to || distance(a, b) < snap.radius {
             return Ok(());
         }
-        let nr = editor.apply(|s| s.add_link(draft.shape, draft.from, to))?;
-        self.selection = Some(Selection::Link(nr));
+        self.selection = Some(match draft.kind {
+            DraftKind::Link(shape) => {
+                Selection::Link(editor.apply(|s| s.add_link(shape, draft.from, to))?)
+            }
+            DraftKind::Spring => {
+                Selection::Connector(editor.apply(|s| s.add_connector(draft.from, to))?)
+            }
+        });
         Ok(())
     }
 
@@ -151,7 +169,7 @@ impl Canvas {
     pub fn click(&mut self, editor: &mut Editor, p: [f64; 2], snap: Snap) -> Result<(), EditError> {
         self.cancel();
         match self.tool {
-            Tool::Select | Tool::Beam | Tool::Slider => {
+            Tool::Select | Tool::Beam | Tool::Slider | Tool::Spring => {
                 self.selection = hit(editor.sketch(), p, snap.radius);
             }
             Tool::Support => {
@@ -193,15 +211,16 @@ impl Canvas {
         editor.apply(|s| match selection {
             Selection::Node(nr) => s.delete_node(nr),
             Selection::Link(nr) => s.delete_link(nr),
+            Selection::Connector(nr) => s.delete_connector(nr),
         })?;
         self.selection = None;
         Ok(())
     }
 
-    /// The link being drawn, for painting.
-    pub fn draft(&self, sketch: &Sketch) -> Option<(LinkShape, [[f64; 2]; 2])> {
+    /// The link or spring being drawn, for painting.
+    pub fn draft(&self, sketch: &Sketch) -> Option<(DraftKind, [[f64; 2]; 2])> {
         let draft = self.draft?;
-        Some((draft.shape, [position(sketch, draft.from)?, draft.to]))
+        Some((draft.kind, [position(sketch, draft.from)?, draft.to]))
     }
 }
 
@@ -215,11 +234,13 @@ fn next_support(fix_x: bool, fix_y: bool) -> (bool, bool) {
     }
 }
 
-/// Object at `p`: the nearest node within `radius`, else the nearest link.
+/// Object at `p`: the nearest node within `radius`, else the nearest link,
+/// else the nearest connector.
 fn hit(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<Selection> {
     node_at(sketch, p, radius)
         .map(Selection::Node)
         .or_else(|| link_at(sketch, p, radius).map(Selection::Link))
+        .or_else(|| connector_at(sketch, p, radius).map(Selection::Connector))
 }
 
 fn node_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
@@ -234,6 +255,16 @@ fn link_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
         sketch.links.iter().filter_map(|l| {
             let [a, b] = sketch.link_ends(l.nr)?;
             Some((l.nr, distance_to_segment(p, a, b)))
+        }),
+        radius,
+    )
+}
+
+fn connector_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
+    nearest(
+        sketch.connectors.iter().filter_map(|c| {
+            let [a, b] = sketch.connector_ends(c.nr)?;
+            Some((c.nr, distance_to_segment(p, a, b)))
         }),
         radius,
     )

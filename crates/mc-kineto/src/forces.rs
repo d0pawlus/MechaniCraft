@@ -5,7 +5,7 @@
 
 use mc_core::{ElementKind, Mechanism, line_angle};
 
-use crate::loads::{ForceArg, Loads};
+use crate::loads::Loads;
 
 fn gravity_vector(loads: &Loads) -> [f64; 2] {
     loads.gravity.map_or([0.0, 0.0], |g| g.vector())
@@ -22,14 +22,15 @@ fn add(out: &mut [f64], i: usize, value: f64) {
     }
 }
 
-/// Generalized force vector of gravity and nodal forces at time `t` and
-/// configuration `q`.
+/// Generalized force vector of gravity, external forces and torques, and
+/// connectors at time `t`, position `q` and velocity `qd`.
 ///
-/// Assumes `loads.validate(mech)` succeeded and `q.len() == mech.coords.len()`.
+/// Assumes `loads.validate(mech)` succeeded and `q` and `qd` are as long as
+/// `mech.coords`.
 /// References that cannot be resolved are skipped without panicking; the
 /// validation and length checks are the caller's responsibility
 /// (`kinetostatics` performs them).
-pub fn applied_forces(mech: &Mechanism, loads: &Loads, t: f64, q: &[f64]) -> Vec<f64> {
+pub fn applied_forces(mech: &Mechanism, loads: &Loads, t: f64, q: &[f64], qd: &[f64]) -> Vec<f64> {
     let mut f = vec![0.0; mech.coords.len()];
     let g = gravity_vector(loads);
     for nm in &loads.node_masses {
@@ -55,21 +56,21 @@ pub fn applied_forces(mech: &Mechanism, loads: &Loads, t: f64, q: &[f64]) -> Vec
         let Some((nx, ny)) = mech.node(force.node) else {
             continue;
         };
-        let arg = match force.arg {
-            ForceArg::Time => t,
-            // The argument follows the current state, not the initial position.
-            ForceArg::NodeX(n) => match mech.node(n) {
-                Some((x, _)) => at(q, x.0),
-                None => continue,
-            },
-            ForceArg::NodeY(n) => match mech.node(n) {
-                Some((_, y)) => at(q, y.0),
-                None => continue,
-            },
+        // The argument follows the current state, not the initial position.
+        let Some(arg) = force.arg.value(mech, t, q) else {
+            continue;
         };
         let (value, angle) = force.table.eval(arg);
         add(&mut f, nx.0, value * angle.cos());
         add(&mut f, ny.0, value * angle.sin());
+    }
+    for torque in &loads.torques {
+        if let (Some(a), Some(arg)) = (mech.angle(torque.angle), torque.arg.value(mech, t, q)) {
+            add(&mut f, a.0, torque.curve.eval(arg));
+        }
+    }
+    for connector in &loads.connectors {
+        connector.apply(mech, q, qd, &mut f);
     }
     f
 }
@@ -124,7 +125,7 @@ pub fn inertia_forces(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loads::{ElementInertia, ForceTable, Gravity, NodalForce, NodeMass};
+    use crate::loads::{ElementInertia, ForceArg, ForceTable, Gravity, NodalForce, NodeMass};
     use approx::assert_abs_diff_eq;
     use mc_core::MechanismBuilder;
     use std::f64::consts::FRAC_PI_2;
@@ -180,7 +181,7 @@ mod tests {
         qdd[y2] = -1.0;
         let f_in = inertia_forces(&mech, &loads, &q, &qd, &qdd);
         assert_vec(&f_in, &[(x2, 6.0), (y2, -3.0)]);
-        let f_app = applied_forces(&mech, &loads, 0.0, &q);
+        let f_app = applied_forces(&mech, &loads, 0.0, &q, &vec![0.0; q.len()]);
         assert_vec(&f_app, &[(y2, -30.0)]);
     }
 
@@ -204,7 +205,7 @@ mod tests {
         qdd[x2] = 3.0;
         let f_in = inertia_forces(&mech, &loads, &q, &qd, &qdd);
         assert_vec(&f_in, &[(x1, 4.5), (x2, 1.5)]);
-        let f_app = applied_forces(&mech, &loads, 0.0, &q);
+        let f_app = applied_forces(&mech, &loads, 0.0, &q, &vec![0.0; q.len()]);
         assert_vec(&f_app, &[(y1, -30.0), (y2, -10.0)]);
     }
 
@@ -255,10 +256,10 @@ mod tests {
             ..Loads::default()
         };
         let mut q = q0(&mech);
-        let f = applied_forces(&mech, &loads, 0.0, &q);
+        let f = applied_forces(&mech, &loads, 0.0, &q, &vec![0.0; q.len()]);
         assert_abs_diff_eq!(f[x2], 0.0, epsilon = 1e-12);
         q[y2] = 0.25;
-        let f = applied_forces(&mech, &loads, 0.0, &q);
+        let f = applied_forces(&mech, &loads, 0.0, &q, &vec![0.0; q.len()]);
         assert_abs_diff_eq!(f[x2], 25.0, epsilon = 1e-12);
     }
 
@@ -274,7 +275,7 @@ mod tests {
             ..Loads::default()
         };
         let q = q0(&mech);
-        let f = applied_forces(&mech, &loads, 0.5, &q);
+        let f = applied_forces(&mech, &loads, 0.5, &q, &vec![0.0; q.len()]);
         assert_abs_diff_eq!(f[y2], 2.0, epsilon = 1e-12);
         assert_abs_diff_eq!(f[x2], 0.0, epsilon = 1e-12);
     }

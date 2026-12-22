@@ -10,6 +10,8 @@ use mc_samfile::Project;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::connector::{Connector, Torque};
+
 /// Upper bound on the steps of a whole motion, to keep memory use bounded (the
 /// importer has the same limit).
 pub const MAX_STEPS: u32 = 1_000_000;
@@ -44,6 +46,14 @@ pub enum EditError {
     AlreadyDriven(u32),
     #[error("link {0} has no drive")]
     NotDriven(u32),
+    #[error("connector {0} does not exist")]
+    UnknownConnector(u32),
+    #[error("link {0} needs an end that is supported in x and y to be connected to the ground")]
+    NoFixedEnd(u32),
+    #[error("force table of spring {nr}: {why}")]
+    BadSpringCurve { nr: u32, why: CurveError },
+    #[error("torque table: {0}")]
+    BadTorque(CurveError),
     #[error("links {0} and {1} do not meet at a node")]
     NotAdjacent(u32, u32),
 }
@@ -201,6 +211,10 @@ pub struct Sketch {
     pub inputs: Vec<Input>,
     pub gravity: Option<Gravity>,
     pub forces: Vec<Force>,
+    #[serde(default)]
+    pub torques: Vec<Torque>,
+    #[serde(default)]
+    pub connectors: Vec<Connector>,
 }
 
 /// Whether a sketch can be animated, and if not, what is missing.
@@ -342,14 +356,12 @@ impl Sketch {
             .iter()
             .map(|f| Force {
                 node: f.node,
-                by: match f.arg {
-                    ForceArg::Time => ForceBy::Time,
-                    ForceArg::NodeX(n) => ForceBy::NodeX(n),
-                    ForceArg::NodeY(n) => ForceBy::NodeY(n),
-                },
+                by: ForceBy::from_load(f.arg),
                 rows: f.table.rows().to_vec(),
             })
             .collect();
+        sketch.torques = loads.torques.iter().map(Torque::from_load).collect();
+        sketch.connectors = loads.connectors.iter().map(Connector::from_load).collect();
         sketch
     }
 
@@ -409,7 +421,7 @@ impl Sketch {
         Ok(Project { mechanism, loads })
     }
 
-    fn loads(&self) -> Result<Loads, LoadError> {
+    fn loads(&self) -> Result<Loads, EditError> {
         let node_masses = self
             .nodes
             .iter()
@@ -436,11 +448,7 @@ impl Sketch {
             .map(|f| {
                 Ok(NodalForce {
                     node: f.node,
-                    arg: match f.by {
-                        ForceBy::Time => ForceArg::Time,
-                        ForceBy::NodeX(n) => ForceArg::NodeX(n),
-                        ForceBy::NodeY(n) => ForceArg::NodeY(n),
-                    },
+                    arg: f.by.to_load(),
                     table: ForceTable::new(f.rows.clone())?,
                 })
             })
@@ -453,6 +461,16 @@ impl Sketch {
                 angle: g.angle,
             }),
             forces,
+            torques: self
+                .torques
+                .iter()
+                .map(Torque::to_load)
+                .collect::<Result<_, _>>()?,
+            connectors: self
+                .connectors
+                .iter()
+                .map(Connector::to_load)
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -511,6 +529,41 @@ impl Sketch {
             self.node(link.nodes[0])?.pos(),
             self.node(link.nodes[1])?.pos(),
         ])
+    }
+}
+
+impl ForceBy {
+    pub(crate) fn from_load(arg: ForceArg) -> Self {
+        match arg {
+            ForceArg::Time => Self::Time,
+            ForceArg::NodeX(n) => Self::NodeX(n),
+            ForceArg::NodeY(n) => Self::NodeY(n),
+        }
+    }
+
+    pub(crate) fn to_load(self) -> ForceArg {
+        match self {
+            Self::Time => ForceArg::Time,
+            Self::NodeX(n) => ForceArg::NodeX(n),
+            Self::NodeY(n) => ForceArg::NodeY(n),
+        }
+    }
+
+    /// The node whose position it depends on.
+    pub(crate) fn node(self) -> Option<u32> {
+        match self {
+            Self::Time => None,
+            Self::NodeX(n) | Self::NodeY(n) => Some(n),
+        }
+    }
+}
+
+impl Link {
+    /// End indices at which two links meet.
+    pub(crate) fn meets(&self, other: &Self) -> Option<[usize; 2]> {
+        (0..2)
+            .flat_map(|i| (0..2).map(move |j| [i, j]))
+            .find(|&[i, j]| self.nodes[i] == other.nodes[j])
     }
 }
 

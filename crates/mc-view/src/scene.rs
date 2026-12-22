@@ -1,6 +1,7 @@
 //! Drawable geometry of a mechanism: nodes, supports and links.
 
 use mc_core::{CoordId, CoordLabel, ElementKind, Mechanism, Trajectory};
+use mc_kineto::{Between, Connector};
 
 use crate::document::Document;
 
@@ -164,6 +165,20 @@ impl Document {
                     p: point(&state.q, l.p)?,
                     q: point(&state.q, l.q)?,
                 })
+            })
+            .collect()
+    }
+
+    /// Connectors between nodes with their ends in `frame`.
+    pub fn connector_ends(&self, frame: usize) -> Vec<(&Connector, [[f64; 2]; 2])> {
+        let connectors = self.project.loads.connectors.iter();
+        connectors
+            .filter_map(|c| match c.between {
+                Between::Nodes(a, b) => {
+                    let ends = [self.node_position(frame, a)?, self.node_position(frame, b)?];
+                    Some((c, ends))
+                }
+                Between::Angles(..) => None,
             })
             .collect()
     }

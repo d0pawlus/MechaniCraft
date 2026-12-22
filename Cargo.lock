@@ -1347,6 +1347,7 @@ dependencies = [
  "egui_plot",
  "js-sys",
  "mc-edit",
+ "mc-kineto",
  "mc-view",
  "pollster 0.4.0",
  "rfd",

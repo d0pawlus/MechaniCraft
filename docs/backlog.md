@@ -5,7 +5,6 @@
 Odłożone uwagi z review fazy 2 (kinetostatyka). Poprawki wykonane w trakcie fazy 2 i potwierdzone przez review nie są tu wymienione. Podobne uwagi z różnych przeglądów zostały połączone w jeden punkt.
 
 - `crates/mc-kineto/src/forces.rs` (105-114) oraz `crates/mc-core/src/modes.rs` (180): bezwładność obrotowa J suwaka liczona jest z `line_angle = atan2(q-p)`. Długość suwaka jest w trybie Free, więc węzeł suwaka może przejść przez N2 (L=0). Wtedy gradient i człon konwekcyjny są nieskończone, a kinetostatyka zgłasza `Singular` dla fizycznie regularnej konfiguracji. Do obrotu suwaka użyć jego współrzędnej kąta (A1) albo odrzucać J suwaka, dopóki problem nie zostanie rozwiązany.
-- `crates/mc-kineto/src/lib.rs` (3-5): dokument crate nadal mówi, że wektory sił uogólnionych i solver pojawią się w kolejnych krokach. Zaktualizować opis.
 - `crates/mc-kineto/src/solve.rs` (28-48): brak komentarzy dokumentacyjnych przy `ForceState::t` oraz przy polach `ForceTrajectory` (`stresses`, `states`, `failure`).
 - `crates/mc-kineto/src/solve.rs`: `ForceTrajectory::stress` przeszukuje `stresses` liniowo przy każdym wywołaniu. Przy pętlach po wielu krokach i modach warto dodać indeks.
 - `crates/mc-kineto/tests/analytic.rs`: brak testów ścieżki `KinetoError::Singular` (zachowane stany przed krokiem awarii, `failure = Some(Singular { step, .. })`), `KinetoError::Setup` oraz `StateLength` dla `q` i `qd` (pokryte jest tylko `qdd`).
@@ -45,7 +44,6 @@ Uwagi z review podglądu, odłożone.
 Świadomie poza zakresem edytora albo odłożone.
 
 - Scalanie dwóch istniejących węzłów (upuszczenie węzła na węzeł).
-- Edycja tablic sił. Są zachowywane przy edycji i zapisie, panel węzła podaje tylko ich liczbę.
 - Zmiana długości i kąta członu przez wpisanie wartości. Dziś są tylko do odczytu, zmienia je przesunięcie węzła.
 - Zamykanie okna z niezapisanymi zmianami (`CancelClose`) nie ma testu automatycznego;
   sprawdzone ręcznie na macOS (czerwony przycisk i Cmd+Q).
@@ -56,3 +54,4 @@ Uwagi z review podglądu, odłożone.
 ## Faza 5
 
 - Import z `.SAM`: `CSINQ`, `CMOTIONFILE` i nowe elementy. Nazwy kluczy trzeba ustalić na przykładach SAM (Windows).
+- Tarcie zależne od siły nacisku: siła przegubu zależy wtedy od niewiadomych, więc potrzebna jest iteracja.

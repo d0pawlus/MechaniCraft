@@ -35,6 +35,101 @@ pub fn to_model(vt: &ViewTransform, p: Pos2) -> [f64; 2] {
     vt.to_model([f64::from(p.x), f64::from(p.y)])
 }
 
+/// How a connector is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    Spring,
+    GasSpring,
+    Damper,
+    Friction,
+    Sensor,
+}
+
+impl From<&mc_edit::ConnectorLaw> for Symbol {
+    fn from(law: &mc_edit::ConnectorLaw) -> Self {
+        use mc_edit::ConnectorLaw as L;
+        match law {
+            L::Sensor => Self::Sensor,
+            L::Spring { .. } | L::SpringCurve(_) => Self::Spring,
+            L::GasSpring { .. } => Self::GasSpring,
+            L::Damper { .. } => Self::Damper,
+            L::Friction { .. } => Self::Friction,
+        }
+    }
+}
+
+impl From<&mc_kineto::ConnectorLaw> for Symbol {
+    fn from(law: &mc_kineto::ConnectorLaw) -> Self {
+        use mc_kineto::ConnectorLaw as L;
+        match law {
+            L::Sensor => Self::Sensor,
+            L::Spring { .. } | L::SpringCurve(_) => Self::Spring,
+            L::GasSpring { .. } => Self::GasSpring,
+            L::Damper { .. } => Self::Damper,
+            L::Friction { .. } => Self::Friction,
+        }
+    }
+}
+
+/// Symbol of a connector on the line from `a` to `b`.
+pub fn paint_connector(painter: &Painter, a: Pos2, b: Pos2, symbol: Symbol, color: Color32) {
+    const HALF: f32 = 14.0;
+    const SIDE: f32 = 6.0;
+    let stroke = Stroke::new(1.5, color);
+    let length = (b - a).length();
+    let dir = if length > 0.0 {
+        (b - a) / length
+    } else {
+        Vec2::X
+    };
+    // Along the line from its middle, and to the side.
+    let at = |x: f32, y: f32| a + 0.5 * (b - a) + x * dir + y * dir.rot90();
+    let half = HALF.min(0.4 * length);
+    let line = |points: Vec<Pos2>| painter.add(Shape::line(points, stroke));
+    match symbol {
+        Symbol::Sensor => {
+            painter.extend(Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+            return;
+        }
+        Symbol::Spring => {
+            const TURNS: u8 = 8;
+            let mut points = vec![a, at(-half, 0.0)];
+            for i in 0..TURNS {
+                let x = half * (2.0 * (f32::from(i) + 0.5) / f32::from(TURNS) - 1.0);
+                points.push(at(x, if i % 2 == 0 { SIDE } else { -SIDE }));
+            }
+            points.extend([at(half, 0.0), b]);
+            line(points);
+            return;
+        }
+        Symbol::GasSpring => {
+            line(vec![
+                at(-half, SIDE),
+                at(half, SIDE),
+                at(half, -SIDE),
+                at(-half, -SIDE),
+                at(-half, SIDE),
+            ]);
+        }
+        Symbol::Damper => {
+            line(vec![
+                at(half, SIDE),
+                at(-half, SIDE),
+                at(-half, -SIDE),
+                at(half, -SIDE),
+            ]);
+        }
+        Symbol::Friction => {
+            line(vec![at(-half, SIDE), at(half, SIDE)]);
+            line(vec![at(-half, -SIDE), at(half, -SIDE)]);
+        }
+    }
+    // Piston rod or friction pad.
+    line(vec![a, at(-half, 0.0)]);
+    line(vec![at(0.0, SIDE), at(0.0, -SIDE)]);
+    line(vec![at(0.0, 0.0), b]);
+}
+
 /// Origin and size of `rect` for a [`ViewTransform`].
 pub fn area(rect: Rect) -> ([f64; 2], [f64; 2]) {
     (
@@ -72,6 +167,10 @@ pub fn paint(ui: &mut egui::Ui, doc: &Document, playback: &Playback, path_node: 
             [to_pos(&vt, seg.p), to_pos(&vt, seg.q)],
             Stroke::new(link_width(shape), fg),
         );
+    }
+    for (connector, [a, b]) in doc.connector_ends(frame) {
+        let symbol = Symbol::from(&connector.law);
+        paint_connector(&painter, to_pos(&vt, a), to_pos(&vt, b), symbol, accent);
     }
     for node in &doc.scene.nodes {
         let Some(p) = doc.node_position(frame, node.nr) else {

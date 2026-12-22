@@ -6,6 +6,8 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 
 ## Stan: faza 5, elementy i prawa ruchu
 - Prawa ruchu: stała prędkość, harmoniczne, cykloidalne, wielomian 3-4-5, trapezowe, splajn przez punkty i plik ruchu (`t u` albo `t u v a` w SI). Ruch składa się z dowolnej liczby części, panel napędu pokazuje podgląd przebiegu.
+- Sprężyny liniowe, nieliniowe (z tablicy) i gazowe, tłumiki, tarcie i czujniki: między dwoma węzłami albo jako obrotowe w przegubie. Nie zmieniają ruchu, tylko siły napędu; długość, prędkość i siła każdego elementu mają własny wykres.
+- Siły na węzłach i momenty na członach z edytowalnych tabel, zależne od czasu albo położenia węzła.
 
 Faza 4:
 - Edytor w `mcraft-view` (tryb Edit): rysowanie belek i suwaków przeciąganiem z przyciąganiem do węzłów i siatki, podpory, napędy, masy, grawitacja, połączenia sztywne, cofanie i ponawianie. Pasek na dole mówi, czego brakuje do ruchu; niedokończony mechanizm też można zapisać.
@@ -22,7 +24,8 @@ Faza 1 i 2:
 - Import `.SAM` (podzbiór); nieobsługiwana treść daje czytelny błąd z numerem linii. Z `.SAM` wczytywane są belki, suwaki, przeguby, napędy obrotowe i ruch `CLINEAR`; pozostałe elementy i prawa ruchu są dostępne tylko w edytorze i formacie `.mcraft`.
 
 Ograniczenia (szczegóły i plan prac w [backlogu](docs/backlog.md)):
-- Tablic sił nie da się jeszcze edytować (są zachowywane), a dwóch istniejących węzłów nie da się scalić.
+- Dwóch istniejących węzłów nie da się scalić.
+- Tarcie ma stałą siłę, niezależną od nacisku; w pobliżu zerowej prędkości jest wygładzone.
 - Bezwładność obrotowa suwaka może dać błąd osobliwości dla konfiguracji, która fizycznie jest regularna (suwak przechodzi przez węzeł o zerowej długości).
 - Brak pełnych testów części ścieżek błędów kinetostatyki i importu obciążeń.
 - Przy błędzie solvera sił `analyze --forces` zapisuje wynik częściowy (kod wyjścia `2`).
@@ -42,7 +45,7 @@ cargo build -p mc-app --release --target wasm32-unknown-unknown
 wasm-bindgen --target web --no-typescript --out-dir web target/wasm32-unknown-unknown/release/mcraft-view.wasm
 ```
 Do katalogu `web` trzeba dodać `index.html` z płótnem `<canvas id="mc_canvas">` i skryptem `import init from "./mcraft-view.js"; init();`, a potem go serwować (np. `python3 -m http.server`). `crates/mc-app/index.html` jest przygotowany pod `trunk serve`, ale ta droga nie była jeszcze sprawdzona.
-Kanały wykresu: `x3`, `y3`, `A1001` (położenie), z `'` prędkość, z `''` przyspieszenie, `DRV<nr>` i `PWR<nr>` jak w CSV.
+Kanały wykresu: `x3`, `y3`, `A1001` (położenie), z `'` prędkość, z `''` przyspieszenie, `DRV<nr>` i `PWR<nr>` jak w CSV, `E<nr>` długość lub obrót sprężyny, tłumika albo czujnika, `F<nr>` jego siła lub moment (dodatnia ściąga końce).
 Z `--forces` po kolumnach węzłów dochodzą: `DRV<nr>`, `PWR<nr>` (siła lub moment napędowy i moc każdego wejścia), `RX<nr>`, `RY<nr>`, `RA<nr>` (reakcje na współrzędnych zablokowanych: węzły rosnąco, potem kąty) i `N<nr>` (siła normalna belki, dodatnia przy rozciąganiu). `check` sprawdza import, kinematykę i kinetostatykę.
 
 Kody wyjścia `analyze`: `0` pełny wynik, `2` wynik częściowy kinematyki lub sił (CSV zapisany, błąd na stderr), `1` błąd importu lub argumentów.
