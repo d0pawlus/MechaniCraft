@@ -17,5 +17,6 @@ mod track_ui;
 mod view_ui;
 #[cfg(target_arch = "wasm32")]
 mod web;
+mod wizard_ui;
 
 pub use app::ViewerApp;

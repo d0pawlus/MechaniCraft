@@ -1,0 +1,15 @@
+[package]
+name = "mc-synth"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Wizards that design linkages for MechaniCraft: four-bars, three positions, angle functions and straight lines"
+
+[dependencies]
+mc-core = { path = "../mc-core" }
+mc-edit = { path = "../mc-edit" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+approx = { workspace = true }

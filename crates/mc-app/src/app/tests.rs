@@ -930,3 +930,56 @@ fn typed_formula_is_plotted_and_saved_without_a_new_analysis() {
     assert_eq!(h.state().generation, generation, "not analysed again");
     assert_eq!(h.state().formula.as_deref(), Some("hypot(x2, y2)"));
 }
+
+// --- wizards -----------------------------------------------------------------
+
+#[test]
+fn wizard_starts_an_unsaved_project_that_shows_the_line() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Wizard…");
+    press(&mut h, "Straight line");
+    press(&mut h, "Hoecken");
+    press(&mut h, "Create project");
+    let app = h.state();
+    assert_eq!((app.name.as_str(), app.mode), ("Hoecken", Mode::View));
+    assert!(!app.wizard.open && app.editor.is_dirty());
+    assert_eq!(app.path_node, Some(5));
+    assert!(app.doc.is_some() && app.error.is_none());
+}
+
+#[test]
+fn wizard_asks_before_it_replaces_unsaved_changes() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    let drawn = h.state().editor.sketch().clone();
+    press(&mut h, "Wizard…");
+    press(&mut h, "Create project");
+    assert_eq!(*h.state().editor.sketch(), drawn);
+    press(&mut h, "Keep editing");
+    assert!(h.state().wizard.open, "what was typed is not lost");
+    press(&mut h, "Create project");
+    press(&mut h, "Discard changes");
+    assert_eq!(h.state().name, "Four-bar linkage");
+    assert_eq!(h.state().editor.sketch().nodes.len(), 5);
+}
+
+#[test]
+fn wizard_says_why_there_is_no_linkage() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Wizard…");
+    assert!(h.state().wizard.notes().unwrap()[0].contains("Crank-rocker"));
+    h.get_by_label("Crank").scroll_to_me();
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::SpinButton, "Crank")
+        .click();
+    h.run_steps(3);
+    h.event(Event::Text("5".to_owned()));
+    h.run_steps(1);
+    h.key_press(eframe::egui::Key::Enter);
+    h.run_steps(3);
+    let why = h.state().wizard.notes().unwrap_err();
+    assert!(why.contains("do not reach"), "{why}");
+    assert!(h.state().wizard.design().is_none());
+    press(&mut h, "Cancel");
+    assert!(!h.state().wizard.open);
+    assert_eq!(h.state().name, DEMO_NAME);
+}

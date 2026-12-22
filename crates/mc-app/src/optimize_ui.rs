@@ -322,7 +322,7 @@ impl ViewerApp {
 }
 
 /// Small cross.
-fn paint_target(painter: &egui::Painter, c: Pos2, color: Color32) {
+pub(crate) fn paint_target(painter: &egui::Painter, c: Pos2, color: Color32) {
     for d in [egui::vec2(4.0, 4.0), egui::vec2(4.0, -4.0)] {
         painter.line_segment([c - d, c + d], Stroke::new(1.5, color));
     }

@@ -64,3 +64,8 @@ Uwagi z review podglądu, odłożone.
 - Kryterium fazy z przykładem SAM (optymalizacja toru) sprawdzić na Windows. Dziś jest test na własnym czworoboku.
 - Zmienne inne niż położenia węzłów: masy, sztywności sprężyn, promienie kół.
 - Równoległe ocenianie projektów na komputerze (wątki); w przeglądarce ich nie ma.
+
+## Faza 7
+
+- Trzy położenia: kreator sam nie przesuwa przegubów, gdy mechanizm nie osiąga któregoś położenia. Tryb Optimize może poprawić wynik.
+- Funkcja kąta: więcej niż trzy pary (dopasowanie zamiast dokładnego rozwiązania).

@@ -92,19 +92,24 @@ pub fn table<const N: usize>(
     changed
 }
 
+/// Number without a label; returns a new value when it was changed.
+pub fn cell(ui: &mut egui::Ui, value: f64, speed: f64) -> Option<f64> {
+    let mut new = value;
+    ui.add(
+        egui::DragValue::new(&mut new)
+            .speed(speed)
+            .update_while_editing(false)
+            .custom_formatter(|v, _| decimal(v)),
+    );
+    (decimal(new) != decimal(value)).then_some(new)
+}
+
 /// Cells of a point in a grid: coordinates and, if `removable`, a button.
 /// Returns the changed point and whether it is to be removed.
 pub fn point_row(ui: &mut egui::Ui, p: [f64; 2], removable: bool) -> (Option<[f64; 2]>, bool) {
-    let mut new = p;
-    for v in &mut new {
-        ui.add(
-            egui::DragValue::new(v)
-                .speed(0.001)
-                .update_while_editing(false)
-                .custom_formatter(|v, _| decimal(v)),
-        );
-    }
-    let changed = new.map(decimal) != p.map(decimal);
+    let cells = p.map(|v| cell(ui, v, 0.001));
+    let changed = cells.iter().any(Option::is_some);
+    let new = std::array::from_fn(|k| cells[k].unwrap_or(p[k]));
     let remove = removable && ui.small_button("−").on_hover_text("Remove point").clicked();
     (changed.then_some(new), remove)
 }
