@@ -794,3 +794,139 @@ fn bent_track_guides_the_rod_in_the_animation() {
     let highest = doc.samples(y).iter().map(|p| p[1]).fold(0.0, f64::max);
     assert!(highest > 1e-3, "{highest}");
 }
+
+// --- optimization ------------------------------------------------------------
+
+/// Four-bar linkage of which the height of one support may change. The rocker
+/// end should pass a point that it reaches with the support at -0.15.
+fn optimization_task(h: &mut Ui) {
+    use mc_edit::{Aim, Goal, Parameter, Variable};
+    draw_four_bar(h);
+    let app = h.state_mut();
+    app.edit(|s| {
+        s.edit_study(|t| {
+            t.variables = vec![Variable {
+                of: Parameter::NodeY(4),
+                min: -0.2,
+                max: -0.05,
+            }];
+            t.goals = vec![Goal {
+                aim: Aim::Path {
+                    node: 3,
+                    points: vec![[0.05, 0.1146]],
+                },
+                weight: 1.0,
+            }];
+        })
+    });
+    press(h, "Optimize");
+}
+
+#[test]
+fn best_design_is_found_and_taken_over_in_one_step() {
+    let mut h = harness(ViewerApp::new());
+    optimization_task(&mut h);
+    let before = h.state().editor.sketch().clone();
+    h.state_mut().run_optimizer(true);
+    let first = {
+        h.run_steps(1);
+        h.state().optimizer().unwrap().history()[0].1
+    };
+    for _ in 0..2000 {
+        if h.state().optimizer().unwrap().best().unwrap().value < 0.5 * first.value {
+            break;
+        }
+        h.run_steps(1);
+    }
+    let best = h.state().optimizer().unwrap().best().unwrap();
+    assert!(best.is_valid() && best.value < 0.5 * first.value);
+    assert_eq!(*h.state().editor.sketch(), before, "nothing changes yet");
+
+    press(&mut h, "Stop");
+    let rated = h.state().optimizer().unwrap().progress()[0];
+    h.run_steps(5);
+    assert_eq!(h.state().optimizer().unwrap().progress()[0], rated);
+    let [(_, y)] = h.state().optimizer().unwrap().parameters()[..] else {
+        panic!("one dimension");
+    };
+    press(&mut h, "Use this design");
+    let node = |h: &Ui| h.state().editor.sketch().node(4).unwrap().y;
+    assert_eq!(node(&h), y);
+    assert!(h.state().optimizer().is_none(), "belongs to the old design");
+    h.state_mut().undo();
+    assert_eq!(*h.state().editor.sketch(), before);
+}
+
+#[test]
+fn optimization_says_what_is_missing() {
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    press(&mut h, "Optimize");
+    press(&mut h, "Start");
+    let error = h.state().optimization.error.clone().unwrap();
+    assert!(error.contains("at least one dimension"), "{error}");
+    press(&mut h, "New");
+    h.run_steps(2);
+    press(&mut h, "Discard changes");
+    assert_eq!(h.state().optimization.error, None);
+}
+
+#[test]
+fn changing_the_mechanism_ends_the_search() {
+    let mut h = harness(ViewerApp::new());
+    optimization_task(&mut h);
+    press(&mut h, "Start");
+    assert!(h.state().optimizer().is_some());
+    h.state_mut().edit(|s| s.set_node_mass(3, 1.0));
+    h.run_steps(2);
+    assert!(h.state().optimizer().is_none());
+}
+
+#[test]
+fn target_points_are_clicked_in_the_drawing() {
+    use mc_edit::Aim;
+    let mut h = harness(ViewerApp::new());
+    draw_four_bar(&mut h);
+    press(&mut h, "Optimize");
+    press(&mut h, "Add a goal");
+    click(&mut h, [0.0, 0.1]);
+    press(&mut h, "Click points");
+    click(&mut h, [0.0, 0.1]);
+    click(&mut h, [0.1, 0.1]);
+    let goals = &h.state().editor.sketch().study.goals;
+    let [goal] = &goals[..] else {
+        panic!("{goals:?}");
+    };
+    let Aim::Path { node, points } = &goal.aim else {
+        panic!("{goal:?}");
+    };
+    assert_eq!(*node, 3, "the last free node");
+    assert_eq!(points.len(), 2, "{points:?}");
+    press(&mut h, "Take current path");
+    let goal = &h.state().editor.sketch().study.goals[0];
+    assert!(matches!(&goal.aim, Aim::Path { points, .. } if (13..=24).contains(&points.len())));
+}
+
+#[test]
+fn typed_formula_is_plotted_and_saved_without_a_new_analysis() {
+    let mut h = harness(ViewerApp::new());
+    let generation = h.state().generation;
+    let field = |h: &mut Ui, text: &str| {
+        let label = "formula";
+        h.get_by(|n| n.placeholder() == Some(label)).scroll_to_me();
+        h.run_steps(5);
+        h.get_by(|n| n.placeholder() == Some(label)).focus();
+        h.run_steps(2);
+        h.event(Event::Text(text.to_owned()));
+        h.run_steps(2);
+        h.key_press(eframe::egui::Key::Enter);
+        h.run_steps(2);
+    };
+    field(&mut h, "hypot(x2, y2)");
+    assert_eq!(h.state().formula.as_deref(), Some("hypot(x2, y2)"));
+    assert_eq!(h.state().editor.sketch().formulas, ["hypot(x2, y2)"]);
+    press(&mut h, "Edit");
+    press(&mut h, "View");
+    assert_eq!(h.state().generation, generation, "not analysed again");
+    assert_eq!(h.state().formula.as_deref(), Some("hypot(x2, y2)"));
+}

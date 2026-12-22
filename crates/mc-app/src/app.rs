@@ -7,6 +7,7 @@ use mc_edit::{Canvas, Editor, Sketch, Status, from_json};
 use mc_view::{Camera, Channel, Document, Imported, Playback, read_sam};
 
 use crate::files::{self, FileEvent, Inbox, Wanted};
+use crate::optimize_ui::Optimization;
 
 /// Bundled example, shown at start so the web build has something to play.
 const DEMO_NAME: &str = "slider-crank (demo)";
@@ -31,6 +32,8 @@ pub(crate) enum Mode {
     View,
     /// Drawing and properties.
     Edit,
+    /// Searching for better dimensions.
+    Optimize,
 }
 
 /// What a header button or shortcut asks for. Commands run at the start of the
@@ -45,6 +48,10 @@ pub(crate) enum Command {
         choose_name: bool,
     },
     Show(Mode),
+    /// Start or stop the optimization.
+    Optimize(bool),
+    /// Take over the best design found.
+    UseDesign,
     /// Choose a file for something inside the project.
     Load(Wanted),
     #[cfg(not(target_arch = "wasm32"))]
@@ -92,9 +99,13 @@ pub struct ViewerApp {
     doc_revision: Option<u64>,
     pub(crate) playback: Playback,
     pub(crate) channel: Option<Channel>,
+    /// Plotted instead of `channel`.
+    pub(crate) formula: Option<String>,
     pub(crate) path_node: Option<u32>,
     /// Bumped on every analysis, so the plot forgets its zoom.
     pub(crate) generation: u64,
+
+    pub(crate) optimization: Optimization,
 
     pub(crate) mode: Mode,
     pub(crate) error: Option<String>,
@@ -133,8 +144,10 @@ impl ViewerApp {
             doc_revision: None,
             playback: Playback::new(Vec::new()),
             channel: None,
+            formula: None,
             path_node: None,
             generation: 0,
+            optimization: Optimization::default(),
             mode: Mode::Edit,
             error: None,
             inbox: Inbox::default(),
@@ -178,7 +191,9 @@ impl ViewerApp {
         self.doc = None;
         self.doc_revision = None;
         self.channel = None;
+        self.formula = None;
         self.path_node = None;
+        self.reset_optimizer();
         self.error = None;
     }
 
@@ -243,6 +258,18 @@ impl ViewerApp {
         (doc.frame_count() > 0).then_some(doc)
     }
 
+    /// Changes the plotted formulas, which do not need a new analysis.
+    pub(crate) fn edit_formulas(&mut self, f: impl FnOnce(&mut Vec<String>)) {
+        let current = self.doc_revision == Some(self.editor.revision());
+        self.edit(|s| {
+            f(&mut s.formulas);
+            Ok(())
+        });
+        if current {
+            self.doc_revision = Some(self.editor.revision());
+        }
+    }
+
     /// Status of the sketch; not refreshed while a node is being dragged.
     pub(crate) fn status(&mut self) -> &Status {
         let revision = self.editor.revision();
@@ -294,6 +321,8 @@ impl ViewerApp {
             Command::Load(what) => files::pick_file(&self.inbox, ctx, what),
             Command::Save { choose_name } => self.save(choose_name, ctx),
             Command::Show(mode) => self.set_mode(mode),
+            Command::Optimize(start) => self.run_optimizer(start),
+            Command::UseDesign => self.use_design(),
             // Comes back as a close request, which asks about unsaved changes.
             #[cfg(not(target_arch = "wasm32"))]
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -343,6 +372,9 @@ impl ViewerApp {
             if self.playback.playing {
                 ctx.request_repaint();
             }
+        }
+        if self.mode == Mode::Optimize {
+            self.optimize(ctx);
         }
         #[cfg(target_arch = "wasm32")]
         if self.unload_guarded != self.editor.is_dirty() {
@@ -397,7 +429,7 @@ impl ViewerApp {
             files::pick_file(&self.inbox, ctx, Wanted::Project);
         }
         // Text fields have their own undo and delete.
-        if self.mode != Mode::Edit || ctx.egui_wants_keyboard_input() {
+        if self.mode == Mode::View || ctx.egui_wants_keyboard_input() {
             return;
         }
         // Redo first: a shortcut also matches with an extra Shift.
@@ -405,6 +437,9 @@ impl ViewerApp {
             self.redo();
         } else if pressed(&UNDO) {
             self.undo();
+        }
+        if self.mode != Mode::Edit {
+            return;
         }
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if key(Key::Delete) || key(Key::Backspace) {
@@ -451,12 +486,14 @@ impl ViewerApp {
                     match self.mode {
                         Mode::View => self.view_controls(ui),
                         Mode::Edit => self.edit_controls(ui),
+                        Mode::Optimize => self.optimize_controls(ui),
                     }
                 });
             });
         match self.mode {
             Mode::View => self.view_area(ui),
             Mode::Edit => self.edit_area(ui),
+            Mode::Optimize => self.optimize_area(ui),
         }
         self.confirm_dialog(ui.ctx());
     }
@@ -486,7 +523,11 @@ impl ViewerApp {
         let mark = if self.editor.is_dirty() { " *" } else { "" };
         ui.strong(format!("{}{mark}", self.name));
         ui.horizontal(|ui| {
-            for (mode, text) in [(Mode::View, "View"), (Mode::Edit, "Edit")] {
+            for (mode, text) in [
+                (Mode::View, "View"),
+                (Mode::Edit, "Edit"),
+                (Mode::Optimize, "Optimize"),
+            ] {
                 if ui.selectable_label(self.mode == mode, text).clicked() && self.mode != mode {
                     self.queue(Command::Show(mode), ui.ctx());
                 }

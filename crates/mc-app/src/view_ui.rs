@@ -2,15 +2,19 @@
 
 use eframe::egui;
 use egui_plot::{Line, Plot, VLine};
-use mc_view::{Channel, Document, Playback};
+use mc_view::{Channel, Document, Formula, Playback};
 
 use crate::app::{Mode, ViewerApp};
 use crate::canvas;
+use crate::table_ui::formula_field;
 
 /// Default height of the plot panel in points.
 const PLOT_HEIGHT: f32 = 260.0;
 /// Playback speed range (model seconds per second).
 const SPEED_RANGE: std::ops::RangeInclusive<f64> = 0.05..=4.0;
+
+/// `(t, value)` pairs, or why there are none.
+type Samples = Result<Vec<[f64; 2]>, String>;
 
 impl ViewerApp {
     pub(crate) fn view_controls(&mut self, ui: &mut egui::Ui) {
@@ -25,8 +29,52 @@ impl ViewerApp {
         }
         playback_controls(ui, &mut self.playback);
         ui.separator();
-        channel_picker(ui, doc, &mut self.channel);
+        let formulas = &self.editor.sketch().formulas;
+        plot_picker(ui, doc, formulas, &mut self.channel, &mut self.formula);
         path_picker(ui, doc, &mut self.path_node);
+        ui.separator();
+        self.formula_list(ui);
+    }
+
+    /// Formulas of the project and a field for a new one.
+    fn formula_list(&mut self, ui: &mut egui::Ui) {
+        ui.label("Formulas");
+        let mut remove = None;
+        for (i, formula) in self.editor.sketch().formulas.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button("−").on_hover_text("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.label(formula);
+            });
+        }
+        if let Some(i) = remove {
+            let removed = self.editor.sketch().formulas[i].clone();
+            self.formula.take_if(|f| *f == removed);
+            self.edit_formulas(|list| {
+                list.remove(i);
+            });
+        }
+        if let Some(new) = formula_field(ui, "new formula", "") {
+            let new = new.trim().to_owned();
+            if !new.is_empty() && !self.editor.sketch().formulas.contains(&new) {
+                self.edit_formulas(|list| list.push(new.clone()));
+            }
+            self.formula = Some(new).filter(|f| !f.is_empty());
+        }
+        ui.weak("Type a formula of plot names and press Enter, for example hypot(x2', y2').");
+    }
+
+    /// Name and samples of what is plotted.
+    fn plotted(&self) -> Option<(String, Samples)> {
+        let doc = self.doc.as_ref()?;
+        if let Some(text) = &self.formula {
+            let formula = Formula::parse(text);
+            let samples = formula.and_then(|f| doc.results().formula_samples(&f));
+            return Some((text.clone(), samples.map_err(|e| e.to_string())));
+        }
+        let channel = self.channel?;
+        Some((doc.label(channel), Ok(doc.samples(channel))))
     }
 
     pub(crate) fn view_area(&mut self, ui: &mut egui::Ui) {
@@ -56,15 +104,20 @@ impl ViewerApp {
     }
 
     fn plot(&mut self, ui: &mut egui::Ui) {
-        let (Some(doc), Some(channel)) = (&self.doc, self.channel) else {
+        let Some((label, samples)) = self.plotted() else {
             ui.label("No channel selected.");
             return;
         };
-        let label = doc.label(channel);
-        let samples = doc.samples(channel);
+        let samples = match samples {
+            Ok(samples) => samples,
+            Err(why) => {
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{label}: {why}"));
+                return;
+            }
+        };
         let time = self.playback.time;
         // A new id per analysis and channel starts with fitted bounds.
-        let response = Plot::new(("channel_plot", self.generation, channel))
+        let response = Plot::new(("channel_plot", self.generation, &label))
             .x_axis_label("t [s]")
             .y_axis_label(label.clone())
             .show(ui, |plot| {
@@ -103,13 +156,33 @@ fn playback_controls(ui: &mut egui::Ui, playback: &mut Playback) {
     }
 }
 
-fn channel_picker(ui: &mut egui::Ui, doc: &Document, channel: &mut Option<Channel>) {
-    let selected = channel.map_or_else(|| "—".to_owned(), |c| doc.label(c));
+fn plot_picker(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    formulas: &[String],
+    channel: &mut Option<Channel>,
+    formula: &mut Option<String>,
+) {
+    let selected = match (&formula, &channel) {
+        (Some(f), _) => f.clone(),
+        (None, Some(c)) => doc.label(*c),
+        (None, None) => "—".to_owned(),
+    };
     egui::ComboBox::from_label("plot")
         .selected_text(selected)
         .show_ui(ui, |ui| {
+            for f in formulas {
+                let active = formula.as_ref() == Some(f);
+                if ui.selectable_label(active, f).clicked() {
+                    *formula = Some(f.clone());
+                }
+            }
             for c in doc.channels() {
-                ui.selectable_value(channel, Some(c), doc.label(c));
+                let active = formula.is_none() && *channel == Some(c);
+                if ui.selectable_label(active, doc.label(c)).clicked() {
+                    *channel = Some(c);
+                    *formula = None;
+                }
             }
         });
 }

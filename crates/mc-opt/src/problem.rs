@@ -276,22 +276,30 @@ fn ranges(sketch: &Sketch) -> Result<Vec<(Parameter, [f64; 2])>, ProblemError> {
     }
     let mut out: Vec<(Parameter, [f64; 2])> = Vec::new();
     for v in variables {
-        let name = match v.of {
-            Parameter::NodeX(nr) => format!("x{nr}"),
-            Parameter::NodeY(nr) => format!("y{nr}"),
-        };
         sketch
             .parameter(v.of)
             .ok_or(EditError::UnknownNode(v.of.node()))?;
         if v.min.partial_cmp(&v.max) != Some(std::cmp::Ordering::Less) {
-            return Err(ProblemError::EmptyRange(name));
+            return Err(ProblemError::EmptyRange(v.of.to_string()));
         }
         if out.iter().any(|(of, _)| *of == v.of) {
-            return Err(ProblemError::Repeated(name));
+            return Err(ProblemError::Repeated(v.of.to_string()));
         }
         out.push((v.of, [v.min, v.max]));
     }
     Ok(out)
+}
+
+/// Path of node `nr` as far as the mechanism moves; empty when it does not.
+pub fn node_path(sketch: &Sketch, nr: u32) -> Vec<[f64; 2]> {
+    let Some(mech) = sketch.compile().ok().map(|p| p.mechanism) else {
+        return Vec::new();
+    };
+    let (Some((x, y)), Ok(trajectory)) = (mech.node(nr), analyze(&mech)) else {
+        return Vec::new();
+    };
+    let states = trajectory.states.iter();
+    states.map(|s| [s.q[x.0], s.q[y.0]]).collect()
 }
 
 /// Largest of `values`; NaN when one is undefined.

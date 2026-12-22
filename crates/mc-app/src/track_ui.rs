@@ -5,6 +5,7 @@ use mc_edit::Selection;
 
 use crate::app::ViewerApp;
 use crate::edit_ui::decimal;
+use crate::table_ui::point_row;
 
 impl ViewerApp {
     pub(crate) fn track_panel(&mut self, ui: &mut egui::Ui, nr: u32) {
@@ -47,20 +48,11 @@ impl ViewerApp {
                     ui.end_row();
                     continue;
                 }
-                let mut new = *p;
-                for v in &mut new {
-                    ui.add(
-                        egui::DragValue::new(v)
-                            .speed(0.001)
-                            .update_while_editing(false)
-                            .custom_formatter(|v, _| decimal(v)),
-                    );
-                }
-                if new.map(decimal) != p.map(decimal) {
+                let (new, remove) = point_row(ui, *p, points.len() > 2);
+                if let Some(new) = new {
                     moved = Some((i, new));
                 }
-                let remove = ui.small_button("−").on_hover_text("Remove point");
-                if points.len() > 2 && remove.clicked() {
+                if remove {
                     removed = Some(i);
                 }
                 ui.end_row();

@@ -2,6 +2,8 @@
 
 use eframe::egui;
 
+use mc_view::Formula;
+
 use crate::edit_ui::decimal;
 
 /// Header, drag speed and unit factor of a column. Values are shown multiplied
@@ -88,6 +90,44 @@ pub fn table<const N: usize>(
         changed = true;
     }
     changed
+}
+
+/// Cells of a point in a grid: coordinates and, if `removable`, a button.
+/// Returns the changed point and whether it is to be removed.
+pub fn point_row(ui: &mut egui::Ui, p: [f64; 2], removable: bool) -> (Option<[f64; 2]>, bool) {
+    let mut new = p;
+    for v in &mut new {
+        ui.add(
+            egui::DragValue::new(v)
+                .speed(0.001)
+                .update_while_editing(false)
+                .custom_formatter(|v, _| decimal(v)),
+        );
+    }
+    let changed = new.map(decimal) != p.map(decimal);
+    let remove = removable && ui.small_button("−").on_hover_text("Remove point").clicked();
+    (changed.then_some(new), remove)
+}
+
+/// Text field for a formula; returns a new text when the field is left. A
+/// mistake is shown while typing.
+pub fn formula_field(ui: &mut egui::Ui, id: &str, text: &str) -> Option<String> {
+    let id = ui.make_persistent_id(id);
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let mut new = typed.unwrap_or_else(|| text.to_owned());
+    let field = egui::TextEdit::singleline(&mut new).id(id.with("field"));
+    let response = ui.add(field.hint_text("formula").desired_width(f32::INFINITY));
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, new.clone()));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+    if !new.trim().is_empty()
+        && let Err(why) = Formula::parse(&new)
+    {
+        ui.colored_label(ui.visuals().warn_fg_color, why.to_string());
+    }
+    (response.lost_focus() && new != text).then_some(new)
 }
 
 /// Splits the longest interval in the middle; a single row is repeated one
