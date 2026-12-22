@@ -12,18 +12,7 @@ Uwagi z review kinetostatyki; pozostałe są już zrobione.
 
 Uwagi z review podglądu, odłożone.
 
-- `crates/mc-app/src/view_ui.rs`, `plot`, i `canvas::paint`: próbki kanału i tor węzła są liczone i alokowane w każdej klatce. Zapamiętać je dla pary (dokument, kanał lub węzeł). Bounds są już liczone raz przy wczytaniu.
 - Kryterium fazy (`SLCR.SAM` z animacją i wykresem x(t)) trzeba sprawdzić na Windows z przykładami SAM. Droga `trunk serve` nie była uruchamiana.
-
-## Faza 4
-
-Świadomie poza zakresem edytora albo odłożone.
-
-- Zamykanie okna z niezapisanymi zmianami (`CancelClose`) nie ma testu automatycznego;
-  sprawdzone ręcznie na macOS (czerwony przycisk i Cmd+Q).
-- macOS: domyślne menu winit jest wyłączone, bo jego „Quit” omija pytanie o zapis. Nie ma więc
-  Cmd+H, a „Zakończ” z Docka i wylogowanie nadal zamykają bez pytania. Potrzebne własne menu
-  i `applicationShouldTerminate`.
 
 ## Faza 5
 

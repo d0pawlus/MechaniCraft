@@ -544,6 +544,50 @@ fn quit_shortcut_commits_the_typed_value_and_asks_to_close() {
     assert!(h.state().editor.is_dirty());
 }
 
+/// One frame in which the system asks to close the window. Returns whether the
+/// application refused.
+fn ask_to_close(h: &mut Ui) -> bool {
+    let viewports = &mut h.input_mut().viewports;
+    let events = &mut viewports.entry(egui::ViewportId::ROOT).or_default().events;
+    events.push(egui::ViewportEvent::Close);
+    h.step();
+    let refused = h
+        .output()
+        .viewport_output
+        .values()
+        .any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose));
+    let viewports = &mut h.input_mut().viewports;
+    viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .clear();
+    refused
+}
+
+#[test]
+fn closing_the_window_asks_about_changes_only() {
+    let mut h = harness(ViewerApp::new());
+    assert!(!ask_to_close(&mut h));
+    press(&mut h, "New");
+    draw_four_bar(&mut h);
+    assert!(ask_to_close(&mut h));
+    assert!(matches!(h.state().pending, Some(Action::Close)));
+}
+
+#[test]
+fn closing_the_window_keeps_the_value_being_typed() {
+    let mut h = harness(ViewerApp::new());
+    type_x(&mut h, "0.09");
+    assert!(!h.state().editor.is_dirty());
+    assert!(ask_to_close(&mut h));
+    h.run_steps(3);
+    assert_eq!(node_x(&h, 2), 0.09);
+    assert!(h.state().editor.is_dirty());
+    assert!(ask_to_close(&mut h));
+    assert!(matches!(h.state().pending, Some(Action::Close)));
+}
+
 // --- motion laws -------------------------------------------------------------
 
 /// Demo in edit mode with its driven link selected.

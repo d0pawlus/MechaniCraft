@@ -10,6 +10,8 @@ mod edit_ui;
 mod files;
 mod gear_ui;
 mod load_ui;
+#[cfg(target_os = "macos")]
+pub mod macos;
 mod motion_ui;
 mod optimize_ui;
 mod table_ui;
