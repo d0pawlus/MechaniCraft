@@ -71,3 +71,4 @@ Uwagi z review podglądu, odłożone.
 - Funkcja kąta: więcej niż trzy pary (dopasowanie zamiast dokładnego rozwiązania).
 - DXF: łuki, okręgi i bloki (INSERT) są pomijane z komunikatem. Import zawsze otwiera nowy projekt; nie dokłada linii do otwartego.
 - Eksport DXF sprawdzić w prawdziwym programie CAD. Test automatyczny czyta tylko własnym parserem.
+- Krzywe (hodograf, ewoluta, centroidy) nie trafiają do eksportu DXF.

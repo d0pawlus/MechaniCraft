@@ -4,13 +4,14 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 
 > Projekt clean-room: nie zawiera kodu, zasobów ani plików przykładowych innych programów. Import plików `.SAM` (SAM 8.5) służy wyłącznie interoperacyjności.
 
-## Stan: faza 5, elementy i prawa ruchu
+## Stan: faza 7, kreatory, DXF i krzywe
 - Prawa ruchu: stała prędkość, harmoniczne, cykloidalne, wielomian 3-4-5, trapezowe, splajn przez punkty i plik ruchu (`t u` albo `t u v a` w SI). Ruch składa się z dowolnej liczby części, panel napędu pokazuje podgląd przebiegu.
 - Sprężyny liniowe, nieliniowe (z tablicy) i gazowe, tłumiki, tarcie i czujniki: między dwoma węzłami albo jako obrotowe w przegubie. Nie zmieniają ruchu, tylko siły napędu; długość, prędkość i siła każdego elementu mają własny wykres.
 - Koła zębate (także wewnętrzne), pasy (także skrzyżowane) i zębatki, w tym przekładnie obiegowe z dowolną liczbą obrotów. Element pilnuje przełożenia; odległość osi muszą utrzymać człony albo podpory.
 - Tory: węzeł prowadzony po gładkiej krzywej związanej z podłożem albo z członem (suwak krzywoliniowy). Krzywą wygina się, przeciągając jej punkty; zjechanie z końca toru zatrzymuje ruch z komunikatem.
 - Optymalizacja: tryb Optimize szuka położeń węzłów, dla których tor przechodzi najbliżej podanych punktów albo wzór ma najmniejszy szczyt, RMS lub największą wartość, z ograniczeniami przez cały ruch. Najlepszy projekt widać na tle rysunku, a jego przyjęcie to jeden krok cofania.
 - Kreatory (Wizard…): czworobok z długości, człon przechodzący przez trzy położenia, zadana zależność kątów (trzy pary) i prostowody Watta, Robertsa, Czebyszewa, Hoeckena i Evansa. Okno pokazuje tor na żywo i mówi, których położeń mechanizm nie osiąga.
+- Krzywe w trybie View: wektor prędkości z hodografem, środki krzywizny toru (ewoluta) i centroidy wybranego członu. Widok można przybliżać i przesuwać, podwójne kliknięcie pokazuje całość.
 - DXF: linie rysunku (LINE i łamane) otwierają się jako belki złączone w punktach styku, a eksport zapisuje położenie klatki z torem w milimetrach. Eksport CSV daje tabelę wszystkich wykresów i wzorów.
 - Wzory użytkownika na wykresach, na przykład `hypot(x2', y2')` albo `DRV5 * A5'`.
 - Siły na węzłach i momenty na członach z edytowalnych tabel, zależne od czasu albo położenia węzła.
