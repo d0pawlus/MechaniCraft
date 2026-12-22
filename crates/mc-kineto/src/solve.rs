@@ -27,6 +27,7 @@ pub struct StressLabel {
 /// Forces at one time point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForceState {
+    /// Time of the kinematic state.
     pub t: f64,
     /// Stress of each equation, ordered like `ForceTrajectory::stresses`.
     pub sigma: Vec<f64>,
@@ -44,8 +45,11 @@ pub struct ForceState {
 /// Force results for a trajectory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForceTrajectory {
+    /// What every entry of `ForceState::sigma` belongs to.
     pub stresses: Vec<StressLabel>,
+    /// Results in the order of the kinematic states, up to a failure.
     pub states: Vec<ForceState>,
+    /// Why the results stop early; `None` when every state has forces.
     pub failure: Option<KinetoError>,
 }
 

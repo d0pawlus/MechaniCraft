@@ -112,12 +112,16 @@ impl ForceTable {
     ///
     /// Values are interpolated linearly between neighbouring rows. Outside
     /// the table range the nearest end row is used, and a one-row table is a
-    /// constant. A NaN argument returns the first row.
+    /// constant. A NaN argument gives NaN, so that it is not mistaken for a
+    /// plausible force.
     pub fn eval(&self, arg: f64) -> (f64, f64) {
         // `new` guarantees at least one row, so the indexing below is safe.
         let first = self.rows[0];
         let last = self.rows[self.rows.len() - 1];
-        if arg.is_nan() || arg <= first[0] {
+        if arg.is_nan() {
+            return (f64::NAN, f64::NAN);
+        }
+        if arg <= first[0] {
             return (first[1], first[2]);
         }
         if arg >= last[0] {
@@ -419,6 +423,13 @@ mod tests {
     }
 
     #[test]
+    fn force_table_passes_nan_on() {
+        let t = ForceTable::new(vec![[2.0, 5.0, -0.5]]).unwrap();
+        let (value, angle) = t.eval(f64::NAN);
+        assert!(value.is_nan() && angle.is_nan());
+    }
+
+    #[test]
     fn force_table_rejects_bad_rows() {
         assert_eq!(ForceTable::new(vec![]), Err(LoadError::EmptyForceTable));
         assert_eq!(
@@ -505,6 +516,35 @@ mod tests {
             angle: 0.0,
         });
         assert_eq!(l.validate(&mech), Err(LoadError::NonFiniteGravity));
+
+        let mut l = valid_loads();
+        l.element_inertias[0].cog = f64::NAN;
+        assert!(matches!(
+            l.validate(&mech),
+            Err(LoadError::CogOutOfRange { element: 1, .. })
+        ));
+
+        for bad in [-1.0, f64::NAN] {
+            let mut l = valid_loads();
+            l.element_inertias[0].mass = bad;
+            let error = l.validate(&mech);
+            assert!(matches!(error, Err(LoadError::InvalidValue { .. })));
+            let mut l = valid_loads();
+            l.element_inertias[0].inertia = bad;
+            let error = l.validate(&mech);
+            assert!(matches!(error, Err(LoadError::InvalidValue { .. })));
+        }
+
+        let mut l = valid_loads();
+        l.gravity = Some(Gravity {
+            value: 9.81,
+            angle: f64::INFINITY,
+        });
+        assert_eq!(l.validate(&mech), Err(LoadError::NonFiniteGravity));
+
+        let mut l = valid_loads();
+        l.forces[0].node = 78;
+        assert_eq!(l.validate(&mech), Err(LoadError::UnknownNode(78)));
 
         let mut l = valid_loads();
         l.forces[0].arg = ForceArg::NodeX(77);

@@ -129,3 +129,49 @@ fn tracks_off_their_node_are_rejected() {
     assert_eq!(off, Err(ModelError::TrackMissesNode(4)));
     assert_eq!(build(vec![[0.4, 0.0]]), Err(ModelError::BadTrack(4)));
 }
+
+#[test]
+fn a_node_goes_round_a_closed_track_twice() {
+    // A radial guide on the driven arm, its block in an egg-shaped groove.
+    let groove = vec![
+        [0.2, 0.0],
+        [0.1, 0.12],
+        [-0.05, 0.1],
+        [-0.1, 0.0],
+        [-0.05, -0.1],
+        [0.1, -0.12],
+    ];
+    let path = mc_core::Path::closed(&groove).unwrap();
+    let mut b = MechanismBuilder::new();
+    b.node(1, 0.0, 0.0, true, true)
+        .node(2, 0.2, 0.0, false, false)
+        .angle(10, 0.0, true)
+        .angle(11, 0.0, false)
+        .angle(12, 0.0, false)
+        .slider(1, 1, 2, 11, 12)
+        .rot_motor(2, 10, 11, false)
+        .input(
+            2,
+            InputLaw {
+                segments: vec![Segment::linear(1.0, 400, 2.0 * std::f64::consts::TAU)],
+            },
+        )
+        .closed_track(3, 2, None, groove);
+    let (mech, traj) = run(&b);
+    assert!(traj.failure.is_none(), "{:?}", traj.failure);
+    let (x, y) = mech.node(2).unwrap();
+    let at = |i: usize| [traj.states[i].q[x.0], traj.states[i].q[y.0]];
+    for i in 0..=200 {
+        assert!(path.closest(at(i)).1 < 1e-7);
+        for axis in 0..2 {
+            assert_abs_diff_eq!(at(i)[axis], at(i + 200)[axis], epsilon = 1e-9);
+        }
+    }
+    let dt = traj.states[1].t;
+    for w in traj.states.windows(3) {
+        for k in [x.0, y.0] {
+            let speed = (w[2].q[k] - w[0].q[k]) / (2.0 * dt);
+            assert_abs_diff_eq!(w[1].qd[k], speed, epsilon = 2e-2);
+        }
+    }
+}

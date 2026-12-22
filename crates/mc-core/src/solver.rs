@@ -177,10 +177,12 @@ pub fn check_start(mech: &Mechanism) -> Result<(), SolveError> {
     Ok(())
 }
 
-/// Every guided node must be between the ends of its track.
+/// Every guided node must be between the ends of its track, if it has ends.
 fn check_tracks(mech: &Mechanism, q: &[f64], step: usize, t: f64) -> Result<(), SolveError> {
     for el in &mech.elements {
-        if let ElementKind::Track { s, path, .. } = &el.kind {
+        if let ElementKind::Track { s, path, .. } = &el.kind
+            && !path.is_closed()
+        {
             let margin = TRACK_END_TOL * path.end();
             if !(-margin..=path.end() + margin).contains(&q[s.0]) {
                 return Err(SolveError::OffTrack {

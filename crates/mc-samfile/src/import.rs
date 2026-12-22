@@ -250,6 +250,13 @@ fn read_loads(tree: &SamTree) -> Result<Loads, ImportError> {
         match child.key.as_str() {
             "NODE" => {
                 let nr: u32 = child.num("NR")?;
+                if let Some(second) = child.all("MASS").nth(1) {
+                    return Err(SamError::Unsupported {
+                        what: format!("second MASS of NODE {nr}"),
+                        line: second.line,
+                    }
+                    .into());
+                }
                 if let Some(mass) = child.get("MASS") {
                     let value = finite(mass, "MASSVALUE")?;
                     if value != 0.0 {
@@ -332,7 +339,7 @@ fn read_loads(tree: &SamTree) -> Result<Loads, ImportError> {
     }
 
     for node in &tree.root {
-        reject_stray_forceblocks(node, false)?;
+        reject_stray_forceblocks(node, 0, false)?;
     }
     Ok(loads)
 }
@@ -391,6 +398,14 @@ fn read_force(block: &SamNode, nr: u32) -> Result<Option<NodalForce>, ImportErro
         key: "TABLE".to_owned(),
         line: any.line,
     })?;
+    if (table.value.trim().parse::<usize>()).is_ok_and(|n| n > table.rows.len()) {
+        // The file announces more rows than it has.
+        return Err(SamError::BadNumber {
+            key: "TABLE".to_owned(),
+            line: table.line,
+        }
+        .into());
+    }
     let mut rows = Vec::with_capacity(table.rows.len());
     for (index, text) in table.rows.iter().enumerate() {
         let bad = || SamError::BadNumber {
@@ -411,10 +426,16 @@ fn read_force(block: &SamNode, nr: u32) -> Result<Option<NodalForce>, ImportErro
     }))
 }
 
-/// Fails on any `FORCEBLOCK` that is not a direct child of a `DOFLIST/NODE`.
-/// `in_doflist` tells whether `node` is a direct child of the top-level `DOFLIST`.
-fn reject_stray_forceblocks(node: &SamNode, in_doflist: bool) -> Result<(), SamError> {
-    let is_doflist = node.key == "DOFLIST";
+/// Fails on any `FORCEBLOCK` that is not a direct child of a `NODE` of the
+/// top-level `DOFLIST`, the only place where [`read_loads`] looks for them.
+/// `in_doflist` tells whether `node` is a direct child of that list and `depth`
+/// how deep it lies.
+fn reject_stray_forceblocks(
+    node: &SamNode,
+    depth: usize,
+    in_doflist: bool,
+) -> Result<(), SamError> {
+    let is_doflist = depth == 0 && node.key == "DOFLIST";
     let is_node_of_doflist = in_doflist && node.key == "NODE";
     for child in &node.children {
         if child.key == "FORCEBLOCK" && !is_node_of_doflist {
@@ -423,7 +444,7 @@ fn reject_stray_forceblocks(node: &SamNode, in_doflist: bool) -> Result<(), SamE
                 line: child.line,
             });
         }
-        reject_stray_forceblocks(child, is_doflist)?;
+        reject_stray_forceblocks(child, depth + 1, is_doflist)?;
     }
     Ok(())
 }
@@ -966,8 +987,87 @@ ENDSAM
     #[test]
     fn hinge_inertia_is_unsupported() {
         let text = base().replacen("     FIXED:0\n", "     FIXED:0\n     J1:0.5\n", 1);
-        let (what, _) = unsupported(&text);
+        let (what, line) = unsupported(&text);
         assert!(what.contains("J1"), "what = {what}");
+        assert_eq!(line, line_of(&text, "     J1:0.5"));
+
+        let text = base()
+            .replacen("    ROTMOTOR:\n", "    HINGE:\n", 1)
+            .replacen("     FIXED:0\n", "     FIXED:0\n     J2:0.5\n", 1);
+        let (what, line) = unsupported(&text);
+        assert_eq!(what, "rotational inertia J2 on HINGE");
+        assert_eq!(line, line_of(&text, "     J2:0.5"));
+    }
+
+    #[test]
+    fn node_y_can_be_the_argument_of_a_force() {
+        let text = with_node3(&force_block(0, 0, 2, "Y"));
+        let project = import_project(text.as_bytes()).unwrap();
+        assert_eq!(project.loads.forces[0].arg, ForceArg::NodeY(2));
+    }
+
+    #[test]
+    fn zero_gravity_is_no_gravity() {
+        let gravity = "GRAVITY:\n VALUE:0\n ANGLE:-1.5\nWCS:\n";
+        let text = base().replace("WCS:\n", gravity);
+        let project = import_project(text.as_bytes()).unwrap();
+        assert_eq!(project.loads.gravity, None);
+    }
+
+    #[test]
+    fn forces_that_would_be_misread_are_unsupported() {
+        let good = force_block(0, 0, 2, "X");
+        let other_node = with_node3(&good.replacen("EDNR:3", "EDNR:2", 1));
+        assert_eq!(unsupported(&other_node).0, "FORCEBLOCK EDNR 2 in NODE 3");
+        let file = with_node3(&good.replacen("FNAME:", "FNAME:force.txt", 1));
+        assert_eq!(unsupported(&file).0, "force file");
+    }
+
+    #[test]
+    fn missing_parts_of_a_force_are_reported() {
+        let good = force_block(0, 0, 2, "X");
+        let missing = |block: &str| match import_project(with_node3(block).as_bytes()) {
+            Err(ImportError::Sam(SamError::Missing { key, .. })) => key,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(missing(&good.replacen("    ARGPROP:X\n", "", 1)), "ARGPROP");
+        let table = good.find("    TABLE:").unwrap();
+        assert_eq!(missing(&good[..table]), "TABLE");
+        let any = good.find("   FORCEANYARG:").unwrap();
+        assert_eq!(missing(&good[..any]), "FORCEANYARG");
+    }
+
+    #[test]
+    fn bad_and_missing_table_rows_name_their_line() {
+        let bad_line = |text: &str| match import_project(text.as_bytes()) {
+            Err(ImportError::Sam(SamError::BadNumber { key, line })) => {
+                assert_eq!(key, "TABLE");
+                line
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        let good = force_block(0, 0, 2, "X");
+        let text = with_node3(&good.replacen("2 5 0.5", "2 5", 1));
+        assert_eq!(bad_line(&text), line_of(&text, "     2 5"));
+        // Three rows announced, two present.
+        let text = with_node3(&good.replacen("TABLE:2", "TABLE:3", 1));
+        assert_eq!(bad_line(&text), line_of(&text, "    TABLE:3"));
+    }
+
+    #[test]
+    fn masses_that_would_be_skipped_are_unsupported() {
+        let one = "  MASS:\n   MASSVALUE:1\n";
+        let (what, _) = unsupported(&with_node3(&format!("{one}{one}")));
+        assert_eq!(what, "second MASS of NODE 3");
+        let text = base().replacen("  NR:1001\n", &format!("  NR:1001\n{one}"), 1);
+        assert_eq!(unsupported(&text).0, "MASS on ANGLE");
+    }
+
+    #[test]
+    fn forceblock_of_a_nested_doflist_is_unsupported() {
+        let nested = "WCS:\n DOFLIST:\n  NODE:\n   FORCEBLOCK:\n    EDNR:1\n";
+        let text = base().replace("WCS:\n", nested);
+        assert_eq!(unsupported(&text).0, "FORCEBLOCK outside a node");
     }
 
     #[test]
@@ -975,8 +1075,9 @@ ENDSAM
         let text = base()
             .replacen("    BEAM:\n     NR:2\n", "    SLIDER:\n     NR:2\n", 1)
             .replacen("     N2:3\n", "     N2:3\n     M:1\n     XL:0.5\n", 1);
-        let (what, _) = unsupported(&text);
+        let (what, line) = unsupported(&text);
         assert!(what.contains("XL"), "what = {what}");
+        assert_eq!(line, line_of(&text, "     XL:0.5"));
     }
 
     #[test]

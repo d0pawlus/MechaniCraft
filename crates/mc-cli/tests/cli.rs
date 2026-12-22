@@ -437,6 +437,21 @@ fn analyze_forces_adds_columns() {
             assert!(cell.parse::<f64>().unwrap().is_finite(), "cell = {cell}");
         }
     }
+
+    // Physics: the frame balances the drive and, with the slider guided along
+    // x, the supports carry the weight and the vertical inertia (none: only
+    // node 3 has a mass and it moves horizontally).
+    let column = |name: &str| lines[0].split(',').position(|h| h == name).unwrap();
+    let [drv, ry1, ry3, ra] = ["DRV3", "RY1", "RY3", "RA1005"].map(column);
+    let mut largest = 0.0_f64;
+    for row in &lines[1..38] {
+        let v: Vec<f64> = row.split(',').map(|c| c.parse().unwrap()).collect();
+        let scale = 1.0 + v[ry1].abs() + v[drv].abs();
+        assert!((v[ry1] + v[ry3] - 3.0 * 9.81).abs() < 1e-6 * scale);
+        assert!((v[ra] - v[drv]).abs() < 1e-6 * scale);
+        largest = largest.max(v[drv].abs());
+    }
+    assert!(largest > 0.1, "DRV3 stays below {largest}");
 }
 
 #[test]
@@ -464,7 +479,7 @@ fn check_runs_kinetostatics() {
         "  X:0.4\n  Y:0\n",
         "  X:0.4\n  Y:0\n  FORCEBLOCK:\n   EDNR:3\n   ISTORQUE:1\n   ARGTYPE:2\n   DISABLED:0\n",
     );
-    write_file(dir.path(), "torque.sam", &text);
+    write_file(dir.path(), "loaded.sam", &text);
 
     let output = run(&["check", dir.path().to_str().unwrap()]);
     assert_eq!(
@@ -475,7 +490,55 @@ fn check_runs_kinetostatics() {
     );
     let stdout = stdout_of(&output);
     assert!(stdout.contains("UNSUPPORTED"), "stdout = {stdout}");
-    assert!(stdout.contains("torque"), "stdout = {stdout}");
+    assert!(
+        stdout.contains("external torque at line"),
+        "stdout = {stdout}"
+    );
+}
+
+/// Four-bar linkage whose gas spring is squeezed below its empty length.
+fn four_bar_with_crushed_gas_spring() -> String {
+    let mut s = mc_edit::from_json(four_bar_with_spring().as_bytes()).unwrap();
+    let nr = s.connectors[0].nr;
+    // Nodes 2 and 4 come as close as 0.3, the spring needs 0.32.
+    s.edit_connector(nr, |c| {
+        c.law = mc_edit::ConnectorLaw::GasSpring {
+            force: 100.0,
+            length: 0.42,
+            column: 0.1,
+            exponent: 1.3,
+        }
+    })
+    .unwrap();
+    mc_edit::to_json(&s)
+}
+
+#[test]
+fn forces_that_stop_early_give_a_partial_table() {
+    let dir = TempDir::new().unwrap();
+    write_file(
+        dir.path(),
+        "gas.mcraft",
+        &four_bar_with_crushed_gas_spring(),
+    );
+    let file = dir.path().join("gas.mcraft");
+    let file = file.to_str().unwrap();
+
+    let motion = run(&["analyze", file]);
+    assert_eq!(motion.status.code(), Some(0), "{}", stderr_of(&motion));
+    let forces = run(&["analyze", file, "--forces"]);
+    assert_eq!(forces.status.code(), Some(2), "{}", stderr_of(&forces));
+    assert!(stderr_of(&forces).contains("compressed too far"));
+    let rows = |o: &Output| stdout_of(o).lines().count();
+    assert!((2..rows(&motion)).contains(&rows(&forces)));
+
+    let check = run(&["check", dir.path().to_str().unwrap()]);
+    assert_eq!(check.status.code(), Some(1));
+    let text = stdout_of(&check);
+    assert!(
+        text.contains("FAILED  gas.mcraft  kinetostatics: "),
+        "{text}"
+    );
 }
 
 /// Four-bar linkage with a spring between nodes 2 and 4, made by the editor.

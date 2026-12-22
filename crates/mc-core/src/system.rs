@@ -122,7 +122,11 @@ impl<'a> ModeSystem<'a> {
         }
     }
 
-    /// Evaluates the modes at position `q` and velocity `qd`.
+    /// Evaluates the modes at position `q` and velocity `qd`, which need one
+    /// entry per coordinate of the mechanism.
+    ///
+    /// # Panics
+    /// When `q` or `qd` is shorter than that.
     pub fn assemble(&self, q: &[f64], qd: &[f64]) -> Assembly {
         let n = self.equations.len();
         let mut a = Assembly {
@@ -143,6 +147,10 @@ impl<'a> ModeSystem<'a> {
     }
 
     /// Jacobian over all coordinates (fixed ones included), `equations x coords`.
+    /// `q` needs one entry per coordinate.
+    ///
+    /// # Panics
+    /// When `q` is shorter than that.
     pub fn full_jacobian(&self, q: &[f64]) -> DMatrix<f64> {
         let zeros = vec![0.0; q.len()];
         let mut j = DMatrix::zeros(self.equations.len(), self.mech.coords.len());

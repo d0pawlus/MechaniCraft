@@ -18,6 +18,9 @@ pub struct Track {
     pub before: Vec<[f64; 2]>,
     /// Points from the node to the end of the curve.
     pub after: Vec<[f64; 2]>,
+    /// Whether the curve returns from its last point to the first one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 impl Sketch {
@@ -38,7 +41,17 @@ impl Sketch {
     /// Positions along track `nr` for drawing.
     pub fn track_curve(&self, nr: u32) -> Vec<[f64; 2]> {
         const STEPS: u32 = 16;
-        Path::new(&self.track_points(nr)).map_or(Vec::new(), |p| p.sample(STEPS))
+        self.track_path(nr).map_or(Vec::new(), |p| p.sample(STEPS))
+    }
+
+    fn track_path(&self, nr: u32) -> Option<Path> {
+        let points = self.track_points(nr);
+        let path = if self.track(nr)?.closed {
+            Path::closed(&points)
+        } else {
+            Path::new(&points)
+        };
+        path.ok()
     }
 
     pub(crate) fn build_tracks(&self, b: &mut MechanismBuilder) -> Result<(), EditError> {
@@ -51,7 +64,12 @@ impl Sketch {
                 }
                 None => None,
             };
-            b.track(t.nr, t.node, body, self.track_points(t.nr));
+            let points = self.track_points(t.nr);
+            if t.closed {
+                b.closed_track(t.nr, t.node, body, points);
+            } else {
+                b.track(t.nr, t.node, body, points);
+            }
         }
         Ok(())
     }
@@ -91,6 +109,7 @@ impl Sketch {
             body,
             before,
             after,
+            closed: path.is_closed(),
         })
     }
 
@@ -105,6 +124,7 @@ impl Sketch {
             body: None,
             before: vec![[2.0 * x - to[0], 2.0 * y - to[1]]],
             after: vec![to],
+            closed: false,
         });
         Ok(nr)
     }
@@ -145,8 +165,41 @@ impl Sketch {
         found.then_some(()).ok_or(EditError::UnknownTrack(nr))
     }
 
-    /// Continues track `nr` straight by one point, at its end or its start.
+    /// Closes track `nr` to a loop, or opens it. A straight track becomes a
+    /// round loop from the node to the end of the track and back.
+    pub fn set_track_closed(&mut self, nr: u32, closed: bool) -> Result<(), EditError> {
+        let points = self.track_points(nr);
+        let (&[x, y], &[ex, ey]) = match (self.track(nr), points.last()) {
+            (Some(t), Some(end)) => (&points[t.before.len()], end),
+            _ => return Err(EditError::UnknownTrack(nr)),
+        };
+        // Twice the area inside the polygon.
+        let next = points.iter().cycle().skip(1);
+        let area = points
+            .iter()
+            .zip(next)
+            .map(|(p, q)| p[0] * q[1] - p[1] * q[0]);
+        let size = (ex - x).hypot(ey - y);
+        let flat = area.sum::<f64>().abs() < 1e-3 * size * size;
+        self.edit_track(nr, |t| {
+            t.closed = closed;
+            if closed && flat && !t.after.is_empty() {
+                let (mx, my) = (0.5 * (x + ex), 0.5 * (y + ey));
+                let (sx, sy) = (0.5 * (y - ey), 0.5 * (ex - x));
+                t.before.clear();
+                t.after = vec![[mx - sx, my - sy], [ex, ey], [mx + sx, my + sy]];
+            }
+        })
+    }
+
+    /// Continues track `nr` straight by one point, at its end or its start. A
+    /// closed track gets a point halfway between the last and the first one.
     pub fn extend_track(&mut self, nr: u32, at_end: bool) -> Result<(), EditError> {
+        if let Some(path) = self.track_path(nr).filter(Path::is_closed) {
+            let last = self.track_points(nr).last().copied().unwrap_or_default();
+            let new = path.eval(0.5 * (path.closest(last).0 + path.end()))[0];
+            return self.edit_track(nr, |t| t.after.push(new));
+        }
         let mut points = self.track_points(nr);
         if !at_end {
             points.reverse();
