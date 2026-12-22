@@ -18,6 +18,7 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 
 Faza 4:
 - Edytor w `mcraft-view` (tryb Edit): rysowanie belek i suwaków przeciąganiem z przyciąganiem do węzłów i siatki, podpory, napędy, masy, grawitacja, połączenia sztywne, scalanie węzłów (upuszczenie jednego na drugi), długość i kąt członu z klawiatury, cofanie i ponawianie. Pasek na dole mówi, czego brakuje do ruchu; niedokończony mechanizm też można zapisać.
+- Zamykanie z niezapisanymi zmianami zawsze pyta, także przy „Zakończ” z Docka macOS. Na macOS jest menu aplikacji z Cmd+H, Cmd+M i Cmd+Q.
 - Własny format `.mcraft` (JSON z numerem wersji). Plik `.SAM` otwiera się do edycji, ale zapis tworzy zawsze nowy `.mcraft`.
 
 Faza 3:

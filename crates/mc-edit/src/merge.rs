@@ -6,12 +6,25 @@ use crate::sketch::{EditError, ForceBy, Sketch};
 use crate::study::{Aim, Parameter};
 
 impl Sketch {
-    /// Whether a link, a gear pair or a connector joins two nodes. They have
-    /// to stay apart.
+    /// Whether a link, a gear pair or a connector joins two nodes, or one is
+    /// guided or driven by a link that ends at the other. They have to stay
+    /// apart.
     pub(crate) fn are_joined(&self, a: u32, b: u32) -> bool {
         let both = |nodes: &[u32]| nodes.contains(&a) && nodes.contains(&b);
         let wheels = |g: &Gear| g.wheels().iter().map(|w| w.node).collect::<Vec<_>>();
+        let on_link = |node: u32, link: u32| {
+            let ends = self.link(link).map(|l| l.nodes);
+            ends.is_some_and(|[p, q]| both(&[node, p]) || both(&[node, q]))
+        };
         self.links.iter().any(|l| both(&l.nodes))
+            || self
+                .tracks
+                .iter()
+                .any(|t| t.body.is_some_and(|link| on_link(t.node, link)))
+            || self
+                .gears
+                .iter()
+                .any(|g| matches!(g.mesh, Mesh::Rack { link } if on_link(g.wheel.node, link)))
             || self.gears.iter().any(|g| both(&wheels(g)))
             || self
                 .connectors

@@ -169,9 +169,15 @@ impl Sketch {
     /// round loop from the node to the end of the track and back.
     pub fn set_track_closed(&mut self, nr: u32, closed: bool) -> Result<(), EditError> {
         let points = self.track_points(nr);
-        let (&[x, y], &[ex, ey]) = match (self.track(nr), points.last()) {
-            (Some(t), Some(end)) => (&points[t.before.len()], end),
-            _ => return Err(EditError::UnknownTrack(nr)),
+        let track = self.track(nr).ok_or(EditError::UnknownTrack(nr))?;
+        // The end away from the node, which can be the last point itself.
+        let end = if track.after.is_empty() {
+            points.first()
+        } else {
+            points.last()
+        };
+        let (Some(&[x, y]), Some(&[ex, ey])) = (points.get(track.before.len()), end) else {
+            return Err(EditError::UnknownTrack(nr));
         };
         // Twice the area inside the polygon.
         let next = points.iter().cycle().skip(1);
@@ -180,10 +186,10 @@ impl Sketch {
             .zip(next)
             .map(|(p, q)| p[0] * q[1] - p[1] * q[0]);
         let size = (ex - x).hypot(ey - y);
-        let flat = area.sum::<f64>().abs() < 1e-3 * size * size;
+        let flat = points.len() < 3 || area.sum::<f64>().abs() < 1e-3 * size * size;
         self.edit_track(nr, |t| {
             t.closed = closed;
-            if closed && flat && !t.after.is_empty() {
+            if closed && flat {
                 let (mx, my) = (0.5 * (x + ex), 0.5 * (y + ey));
                 let (sx, sy) = (0.5 * (y - ey), 0.5 * (ex - x));
                 t.before.clear();

@@ -9,7 +9,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1100.0, 760.0])
             .with_drag_and_drop(true),
         // Quit in the default menu ends the process without a close request,
-        // so unsaved changes would be lost. `ViewerApp` handles Cmd+Q instead.
+        // so unsaved changes would be lost. `macos` has a menu that asks.
         #[cfg(target_os = "macos")]
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::macos::EventLoopBuilderExtMacOS;
@@ -20,7 +20,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "MechaniCraft",
         options,
-        Box::new(|_cc| Ok(Box::new(mc_app::ViewerApp::new()))),
+        Box::new(|_cc| {
+            #[cfg(target_os = "macos")]
+            mc_app::macos::install();
+            Ok(Box::new(mc_app::ViewerApp::new()))
+        }),
     )
 }
 

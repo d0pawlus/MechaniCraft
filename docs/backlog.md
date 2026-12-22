@@ -5,25 +5,14 @@
 Uwagi z review kinetostatyki; pozostałe są już zrobione.
 
 - `crates/mc-kineto/src/solve.rs`: `ForceTrajectory::stress` przeszukuje `stresses` liniowo przy każdym wywołaniu. Przy bardzo dużych mechanizmach warto dodać indeks.
-- `crates/mc-samfile/src/import.rs`, `read_force`: tabela krótsza niż zapowiada `TABLE:<n>` jest odrzucana. Znaczenie `n` sprawdzić na przykładach SAM (Windows). Numer linii błędnego wiersza zakłada, że wiersze idą bezpośrednio po `TABLE`.
+- `crates/mc-samfile/src/import.rs`, `read_force`: liczba z `TABLE:<n>` nie jest sprawdzana, więc ucięta tabela przechodzi bez komunikatu. Najpierw ustalić na przykładach SAM (Windows), czy `n` to liczba wierszy. Numer linii błędnego wiersza zakłada, że wiersze idą bezpośrednio po `TABLE`.
 - `crates/mc-samfile/tests`: lista przykładów jest w dwóch plikach. Zaostrzone testy bilansu mocy na przykładach uruchomić na Windows; na macOS same się pomijają.
 
 ## Faza 3
 
 Uwagi z review podglądu, odłożone.
 
-- `crates/mc-app/src/view_ui.rs`, `plot`, i `canvas::paint`: próbki kanału i tor węzła są liczone i alokowane w każdej klatce. Zapamiętać je dla pary (dokument, kanał lub węzeł). Bounds są już liczone raz przy wczytaniu.
 - Kryterium fazy (`SLCR.SAM` z animacją i wykresem x(t)) trzeba sprawdzić na Windows z przykładami SAM. Droga `trunk serve` nie była uruchamiana.
-
-## Faza 4
-
-Świadomie poza zakresem edytora albo odłożone.
-
-- Zamykanie okna z niezapisanymi zmianami (`CancelClose`) nie ma testu automatycznego;
-  sprawdzone ręcznie na macOS (czerwony przycisk i Cmd+Q).
-- macOS: domyślne menu winit jest wyłączone, bo jego „Quit” omija pytanie o zapis. Nie ma więc
-  Cmd+H, a „Zakończ” z Docka i wylogowanie nadal zamykają bez pytania. Potrzebne własne menu
-  i `applicationShouldTerminate`.
 
 ## Faza 5
 

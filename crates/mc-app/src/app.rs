@@ -430,13 +430,7 @@ impl ViewerApp {
             }
         }
         self.handle_files(ctx);
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.editor.is_dirty()
-            && !self.close_confirmed
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.pending = Some(Action::Close);
-        }
+        self.close_request(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.editor.end_merge();
         }
@@ -489,6 +483,28 @@ impl ViewerApp {
             Wanted::Project => Ok(()),
         };
         self.error = result.err().map(|e| format!("{name}: {e}"));
+    }
+
+    /// Asks before the window closes with unsaved changes. A browser never
+    /// sends the request.
+    fn close_request(&mut self, ctx: &egui::Context) {
+        // A value that is still being typed counts as a change once the field
+        // loses the focus.
+        let typing = self.pending.is_none() && ctx.egui_wants_keyboard_input();
+        #[cfg(target_os = "macos")]
+        crate::macos::set_unsaved(typing || self.editor.is_dirty());
+        if self.close_confirmed || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if typing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            drop_focus(ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.queue(Command::Quit, ctx);
+        } else if self.editor.is_dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Action::Close);
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
