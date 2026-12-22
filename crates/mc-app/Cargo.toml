@@ -11,6 +11,7 @@ name = "mcraft-view"
 path = "src/main.rs"
 
 [dependencies]
+mc-dxf = { path = "../mc-dxf" }
 mc-edit = { path = "../mc-edit" }
 mc-kineto = { path = "../mc-kineto" }
 mc-opt = { path = "../mc-opt" }

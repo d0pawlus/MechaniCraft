@@ -69,3 +69,5 @@ Uwagi z review podglądu, odłożone.
 
 - Trzy położenia: kreator sam nie przesuwa przegubów, gdy mechanizm nie osiąga któregoś położenia. Tryb Optimize może poprawić wynik.
 - Funkcja kąta: więcej niż trzy pary (dopasowanie zamiast dokładnego rozwiązania).
+- DXF: łuki, okręgi i bloki (INSERT) są pomijane z komunikatem. Import zawsze otwiera nowy projekt; nie dokłada linii do otwartego.
+- Eksport DXF sprawdzić w prawdziwym programie CAD. Test automatyczny czyta tylko własnym parserem.

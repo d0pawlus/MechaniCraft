@@ -8,6 +8,7 @@ description = "GUI-independent view model for MechaniCraft: documents, scene geo
 
 [dependencies]
 mc-core = { path = "../mc-core" }
+mc-dxf = { path = "../mc-dxf" }
 mc-kineto = { path = "../mc-kineto" }
 mc-samfile = { path = "../mc-samfile" }
 thiserror = { workspace = true }

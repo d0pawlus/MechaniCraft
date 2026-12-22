@@ -11,6 +11,7 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 - Tory: węzeł prowadzony po gładkiej krzywej związanej z podłożem albo z członem (suwak krzywoliniowy). Krzywą wygina się, przeciągając jej punkty; zjechanie z końca toru zatrzymuje ruch z komunikatem.
 - Optymalizacja: tryb Optimize szuka położeń węzłów, dla których tor przechodzi najbliżej podanych punktów albo wzór ma najmniejszy szczyt, RMS lub największą wartość, z ograniczeniami przez cały ruch. Najlepszy projekt widać na tle rysunku, a jego przyjęcie to jeden krok cofania.
 - Kreatory (Wizard…): czworobok z długości, człon przechodzący przez trzy położenia, zadana zależność kątów (trzy pary) i prostowody Watta, Robertsa, Czebyszewa, Hoeckena i Evansa. Okno pokazuje tor na żywo i mówi, których położeń mechanizm nie osiąga.
+- DXF: linie rysunku (LINE i łamane) otwierają się jako belki złączone w punktach styku, a eksport zapisuje położenie klatki z torem w milimetrach. Eksport CSV daje tabelę wszystkich wykresów i wzorów.
 - Wzory użytkownika na wykresach, na przykład `hypot(x2', y2')` albo `DRV5 * A5'`.
 - Siły na węzłach i momenty na członach z edytowalnych tabel, zależne od czasu albo położenia węzła.
 
@@ -41,6 +42,7 @@ cargo test --workspace
 cargo run -p mc-cli -- analyze projekt.sam -o wyniki.csv
 cargo run -p mc-cli -- analyze projekt.sam --nodes 3
 cargo run -p mc-cli -- analyze projekt.sam --forces
+cargo run -p mc-cli -- analyze projekt.mcraft --forces
 cargo run -p mc-cli -- check katalog_z_projektami
 cargo run -p mc-app --release            # edytor i podgląd na desktopie
 ```
@@ -64,6 +66,7 @@ Kody wyjścia `analyze`: `0` pełny wynik, `2` wynik częściowy kinematyki lub 
 | `mc-samfile` | parser i import plików SAM ASCII |
 | `mc-view` | model widoku bez GUI: dokument, geometria klatki, odtwarzanie, kanały, tor węzła |
 | `mc-edit` | edycja bez GUI: szkic, operacje, narzędzia rysowania, cofanie, format `.mcraft` |
+| `mc-dxf` | odczyt linii i zapis rysunków w ASCII DXF |
 | `mc-opt` | optymalizacja wymiarów: losowe próbki, ewolucja różnicowa, Nelder–Mead |
 | `mc-synth` | kreatory: czworobok, trzy położenia, funkcja kąta, prostowody |
 | `mc-app` | edytor i podgląd `mcraft-view` (eframe/egui, desktop i WASM) |

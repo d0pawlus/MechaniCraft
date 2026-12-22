@@ -4,8 +4,9 @@ use eframe::egui;
 use egui_plot::{Line, Plot, VLine};
 use mc_view::{Channel, Document, Formula, Playback};
 
-use crate::app::{Mode, ViewerApp};
+use crate::app::{Command, Mode, ViewerApp};
 use crate::canvas;
+use crate::files::Export;
 use crate::table_ui::formula_field;
 
 /// Default height of the plot panel in points.
@@ -34,6 +35,25 @@ impl ViewerApp {
         path_picker(ui, doc, &mut self.path_node);
         ui.separator();
         self.formula_list(ui);
+        ui.separator();
+        ui.horizontal(|ui| {
+            for (kind, text, hint) in [
+                (
+                    Export::Csv,
+                    "Export CSV…",
+                    "Table of all plots and formulas",
+                ),
+                (
+                    Export::Dxf,
+                    "Export DXF…",
+                    "Drawing of this frame with the path",
+                ),
+            ] {
+                if ui.button(text).on_hover_text(hint).clicked() {
+                    self.queue(Command::Export(kind), ui.ctx());
+                }
+            }
+        });
     }
 
     /// Formulas of the project and a field for a new one.

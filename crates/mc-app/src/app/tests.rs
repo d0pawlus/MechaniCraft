@@ -983,3 +983,31 @@ fn wizard_says_why_there_is_no_linkage() {
     assert!(!h.state().wizard.open);
     assert_eq!(h.state().name, DEMO_NAME);
 }
+
+// --- drawings and exports ----------------------------------------------------
+
+#[test]
+fn exported_drawing_opens_as_beams_for_editing() {
+    let mut app = ViewerApp::new();
+    let text = app.doc.as_ref().unwrap().dxf(0, Some(2));
+    app.open("part.dxf", text.as_bytes(), None);
+    assert_eq!((app.error.clone(), app.notice.clone()), (None, None));
+    assert_eq!((app.name.as_str(), app.mode), ("part.dxf", Mode::Edit));
+    let sketch = app.editor.sketch();
+    assert_eq!((sketch.links.len(), sketch.nodes.len()), (2, 3), "joined");
+}
+
+#[test]
+fn drawing_tells_what_was_left_out() {
+    let mut app = ViewerApp::new();
+    let arc = "0\nARC\n10\n0\n20\n0\n40\n1\n";
+    let file = |entities: &str| format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+    app.open("arcs.dxf", file(arc).as_bytes(), None);
+    let err = app.error.clone().unwrap();
+    assert!(err.contains("no straight lines, only 1 ARC"), "{err}");
+    assert_eq!(app.name, DEMO_NAME, "the project stays");
+    let line = "0\nLINE\n10\n0\n20\n0\n11\n9\n21\n0\n";
+    app.open("mixed.dxf", file(&format!("{line}{arc}")).as_bytes(), None);
+    assert!(app.notice.clone().unwrap().contains("Left out: 1 ARC"));
+    assert!(app.error.is_none());
+}

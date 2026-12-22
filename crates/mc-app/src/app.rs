@@ -7,7 +7,7 @@ use mc_edit::{Canvas, Editor, Sketch, Status, from_json};
 use mc_synth::Design;
 use mc_view::{Camera, Channel, Document, Imported, Playback, read_sam};
 
-use crate::files::{self, FileEvent, Inbox, Wanted};
+use crate::files::{self, Export, FileEvent, Inbox, Wanted};
 use crate::optimize_ui::Optimization;
 use crate::wizard_ui::Wizard;
 
@@ -58,6 +58,8 @@ pub(crate) enum Command {
     Wizard,
     /// Start a project with the linkage from the wizard.
     CreateDesign,
+    /// Write results to a file.
+    Export(Export),
     /// Choose a file for something inside the project.
     Load(Wanted),
     #[cfg(not(target_arch = "wasm32"))]
@@ -120,6 +122,8 @@ pub struct ViewerApp {
 
     pub(crate) mode: Mode,
     pub(crate) error: Option<String>,
+    /// What the user should know about the last file.
+    pub(crate) notice: Option<String>,
     inbox: Inbox,
     /// Runs at the start of the next frame.
     command: Option<Command>,
@@ -162,6 +166,7 @@ impl ViewerApp {
             wizard: Wizard::default(),
             mode: Mode::Edit,
             error: None,
+            notice: None,
             inbox: Inbox::default(),
             command: None,
             pending: None,
@@ -173,14 +178,15 @@ impl ViewerApp {
         app
     }
 
-    /// Opens a `.mcraft` or `.SAM` project. A project that can be animated
+    /// Opens a `.mcraft` or `.SAM` project, or the lines of a DXF drawing. A project that can be animated
     /// starts playing, an unfinished one opens for editing. On error the
     /// current project stays and the message is shown.
     pub fn open(&mut self, name: &str, bytes: &[u8], path: Option<PathBuf>) {
         match read_project(bytes) {
-            Ok((editor, loads_skipped)) => {
-                self.replace(name, editor);
-                self.loads_skipped = loads_skipped;
+            Ok(opened) => {
+                self.replace(name, opened.editor);
+                self.loads_skipped = opened.loads_skipped;
+                self.notice = opened.notice;
                 self.path = path.filter(|p| files::is_native(p));
                 self.set_mode(Mode::View);
                 if self.doc.is_none() {
@@ -208,6 +214,7 @@ impl ViewerApp {
         self.reset_optimizer();
         self.wizard.open = false;
         self.error = None;
+        self.notice = None;
     }
 
     pub(crate) fn set_mode(&mut self, mode: Mode) {
@@ -345,6 +352,7 @@ impl ViewerApp {
             Command::Open => files::pick_file(&self.inbox, ctx, Wanted::Project),
             Command::Load(what) => files::pick_file(&self.inbox, ctx, what),
             Command::Save { choose_name } => self.save(choose_name, ctx),
+            Command::Export(kind) => self.export(kind, ctx),
             Command::Show(mode) => self.set_mode(mode),
             Command::Optimize(start) => self.run_optimizer(start),
             Command::UseDesign => self.use_design(),
@@ -365,6 +373,17 @@ impl ViewerApp {
         self.canvas.cancel();
         let target = self.path.as_deref().filter(|_| !choose_name);
         files::save(&self.inbox, ctx, target, &self.name, self.editor.sketch());
+    }
+
+    fn export(&mut self, kind: Export, ctx: &egui::Context) {
+        let Some(doc) = &self.doc else {
+            return;
+        };
+        let text = match kind {
+            Export::Csv => doc.csv(&self.editor.sketch().formulas),
+            Export::Dxf => doc.dxf(self.playback.frame().unwrap_or(0), self.path_node),
+        };
+        files::export(&self.inbox, ctx, &self.name, kind, text);
     }
 
     // --- frame ----------------------------------------------------------------
@@ -430,6 +449,10 @@ impl ViewerApp {
                     self.error = None;
                 }
                 FileEvent::Loaded { what, name, bytes } => self.load_part(what, &name, &bytes),
+                FileEvent::Exported(name) => {
+                    self.error = None;
+                    self.notice = Some(format!("Saved {name}."));
+                }
                 FileEvent::Failed(err) => self.error = Some(err),
             }
         }
@@ -556,7 +579,7 @@ impl ViewerApp {
                 self.queue(Command::Demo, ui.ctx());
             }
         });
-        ui.weak("Open also takes .SAM files; you can drop a file here.");
+        ui.weak("Open also takes .SAM and .DXF files; you can drop a file here.");
         ui.separator();
         let mark = if self.editor.is_dirty() { " *" } else { "" };
         ui.strong(format!("{}{mark}", self.name));
@@ -573,6 +596,9 @@ impl ViewerApp {
         });
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
+        }
+        if let Some(notice) = &self.notice {
+            ui.colored_label(ui.visuals().warn_fg_color, notice);
         }
         ui.separator();
     }
@@ -601,20 +627,53 @@ impl ViewerApp {
     }
 }
 
-/// Reads a native or SAM project; the text tells why loads are missing.
-fn read_project(bytes: &[u8]) -> Result<(Editor, Option<String>), String> {
+/// A project that was read from a file.
+struct Opened {
+    editor: Editor,
+    /// Why the loads of a SAM file are missing.
+    loads_skipped: Option<String>,
+    notice: Option<String>,
+}
+
+/// Reads a native or SAM project or a drawing.
+fn read_project(bytes: &[u8]) -> Result<Opened, String> {
     let first = bytes.iter().find(|b| !b.is_ascii_whitespace());
-    let (sketch, skipped) = if first == Some(&b'{') {
-        (from_json(bytes).map_err(|e| e.to_string())?, None)
+    let (mut loads_skipped, mut notice) = (None, None);
+    let sketch = if first == Some(&b'{') {
+        from_json(bytes).map_err(|e| e.to_string())?
+    } else if mc_dxf::is_dxf(bytes) {
+        let (sketch, skipped) = read_drawing(bytes)?;
+        notice = skipped;
+        sketch
     } else {
         let imported = read_sam(bytes).map_err(|e| e.to_string())?;
-        (
-            Sketch::from_project(&imported.project),
-            imported.loads_skipped,
-        )
+        loads_skipped = imported.loads_skipped;
+        Sketch::from_project(&imported.project)
     };
-    let editor = Editor::new(sketch).map_err(|e| e.to_string())?;
-    Ok((editor, skipped))
+    Ok(Opened {
+        editor: Editor::new(sketch).map_err(|e| e.to_string())?,
+        loads_skipped,
+        notice,
+    })
+}
+
+/// Beams from the lines of a DXF drawing, and what was left out.
+fn read_drawing(bytes: &[u8]) -> Result<(Sketch, Option<String>), String> {
+    let found = mc_dxf::read(bytes).map_err(|e| e.to_string())?;
+    let kinds = found.skipped.iter().map(|(kind, n)| format!("{n} {kind}"));
+    let kinds = kinds.collect::<Vec<_>>().join(", ");
+    if found.lines.is_empty() {
+        return Err(if kinds.is_empty() {
+            "the drawing is empty".to_owned()
+        } else {
+            format!("the drawing has no straight lines, only {kinds}")
+        });
+    }
+    let lines: Vec<_> = found.lines.iter().map(|l| l.ends).collect();
+    let sketch = Sketch::from_lines(&lines).map_err(|e| e.to_string())?;
+    let notice = (!kinds.is_empty())
+        .then(|| format!("Only straight lines become beams. Left out: {kinds}."));
+    Ok((sketch, notice))
 }
 
 /// Makes the field being typed in take its value this frame. A click does this

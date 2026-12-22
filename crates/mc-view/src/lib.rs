@@ -8,6 +8,7 @@
 
 mod channels;
 mod document;
+mod export;
 mod formula;
 mod gears;
 mod playback;
