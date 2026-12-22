@@ -12,6 +12,7 @@ mod gear_ui;
 mod load_ui;
 mod motion_ui;
 mod table_ui;
+mod track_ui;
 mod view_ui;
 #[cfg(target_arch = "wasm32")]
 mod web;

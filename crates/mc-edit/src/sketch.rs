@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::connector::{Connector, Torque};
 use crate::gear::Gear;
+use crate::track::Track;
 
 /// Upper bound on the steps of a whole motion, to keep memory use bounded (the
 /// importer has the same limit).
@@ -61,6 +62,8 @@ pub enum EditError {
         "gear {0} needs teeth numbers above zero, and different ones when one gear is inside the other"
     )]
     BadTeeth(u32),
+    #[error("track {0} does not exist")]
+    UnknownTrack(u32),
     #[error("a gear needs two nodes, or a node and a link to roll on")]
     GearNeedsTarget,
     #[error("links {0} and {1} do not meet at a node")]
@@ -226,6 +229,8 @@ pub struct Sketch {
     pub connectors: Vec<Connector>,
     #[serde(default)]
     pub gears: Vec<Gear>,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
 }
 
 /// Whether a sketch can be animated, and if not, what is missing.
@@ -342,6 +347,10 @@ impl Sketch {
                     sketch.gears.extend(Self::gear_from_element(mech, e));
                     continue;
                 }
+                ElementKind::Track { .. } => {
+                    sketch.tracks.extend(Self::track_from_element(mech, e));
+                    continue;
+                }
             };
             let load = loads.element_inertias.iter().find(|i| i.element == e.nr);
             sketch.links.push(Link {
@@ -407,6 +416,7 @@ impl Sketch {
             }
         }
         self.build_gears(&mut b)?;
+        self.build_tracks(&mut b)?;
         for i in &self.inputs {
             if !is_valid_motion(&i.motion) {
                 return Err(EditError::BadMotion(i.element));

@@ -27,7 +27,7 @@ const EARTH_GRAVITY: Gravity = Gravity {
     angle: -std::f64::consts::FRAC_PI_2,
 };
 
-const TOOLS: [(Tool, &str, &str); 7] = [
+const TOOLS: [(Tool, &str, &str); 8] = [
     (
         Tool::Select,
         "Select",
@@ -52,6 +52,11 @@ const TOOLS: [(Tool, &str, &str); 7] = [
         Tool::Gear,
         "Gear",
         "Drag between the centres of two gears, or from the centre of one to the link it rolls on. Belts are in its properties.",
+    ),
+    (
+        Tool::Track,
+        "Track",
+        "Drag from a node in the direction it can move. The track can be bent, and fixed to a link.",
     ),
     (
         Tool::Support,
@@ -111,6 +116,7 @@ impl ViewerApp {
                 ui.push_id(("connector", nr), |ui| self.connector_panel(ui, nr))
             }
             Some(Selection::Gear(nr)) => ui.push_id(("gear", nr), |ui| self.gear_panel(ui, nr)),
+            Some(Selection::Track(nr)) => ui.push_id(("track", nr), |ui| self.track_panel(ui, nr)),
             None => ui.push_id("project", |ui| self.project_panel(ui)),
         };
     }
@@ -157,6 +163,8 @@ impl ViewerApp {
         self.connector_list(ui, &connectors);
         let gears = self.editor.sketch().gears_of_node(nr);
         self.gear_list(ui, &gears);
+        let tracks = self.editor.sketch().tracks_of_node(nr);
+        self.track_list(ui, &tracks);
         self.delete_button(ui);
     }
 
@@ -207,6 +215,8 @@ impl ViewerApp {
         self.rotary_panel(ui, nr);
         let racks = self.editor.sketch().racks_on_link(nr);
         self.gear_list(ui, &racks);
+        let tracks = self.editor.sketch().tracks_on_link(nr);
+        self.track_list(ui, &tracks);
         self.delete_button(ui);
     }
 
@@ -281,9 +291,10 @@ impl ViewerApp {
             let sketch = self.editor.sketch();
             let nodes = sketch.nodes.iter().map(|n| n.pos());
             let circles = sketch.gears.iter().flat_map(|g| sketch.gear_circles(g.nr));
+            let tracks = sketch.tracks.iter().flat_map(|t| sketch.track_points(t.nr));
             let rims = circles.flat_map(|([x, y], r)| [[x - r, y - r], [x + r, y + r]]);
             Camera::fit(
-                Bounds::around(nodes.chain(rims)),
+                Bounds::around(nodes.chain(rims).chain(tracks)),
                 size,
                 2.0 * canvas::MARGIN,
             )
@@ -355,7 +366,9 @@ impl ViewerApp {
             ui.ctx().set_cursor_icon(match self.canvas.tool {
                 Tool::Select if self.panning => CursorIcon::Grabbing,
                 Tool::Select => CursorIcon::Default,
-                Tool::Beam | Tool::Slider | Tool::Spring | Tool::Gear => CursorIcon::Crosshair,
+                Tool::Beam | Tool::Slider | Tool::Spring | Tool::Gear | Tool::Track => {
+                    CursorIcon::Crosshair
+                }
                 Tool::Support | Tool::Drive => CursorIcon::PointingHand,
             });
         }
@@ -373,6 +386,18 @@ impl ViewerApp {
         let sketch = self.editor.sketch();
         let selected = self.canvas.selection(sketch);
 
+        for track in &sketch.tracks {
+            let active = selected == Some(Selection::Track(track.nr));
+            let color = if active { accent } else { faint };
+            let curve = sketch.track_curve(track.nr).into_iter();
+            canvas::paint_track(painter, curve.map(&pos), color);
+            if active {
+                for p in sketch.track_points(track.nr) {
+                    let handle = egui::Rect::from_center_size(pos(p), egui::Vec2::splat(8.0));
+                    painter.rect_filled(handle, 1.0, accent);
+                }
+            }
+        }
         for link in &sketch.links {
             let Some([a, b]) = sketch.link_ends(link.nr) else {
                 continue;
@@ -440,7 +465,7 @@ impl ViewerApp {
                     painter.line_segment([a, b], Stroke::new(canvas::link_width(shape), color));
                 }
                 DraftKind::Spring => canvas::paint_connector(painter, a, b, Symbol::Spring, color),
-                DraftKind::Gear => {
+                DraftKind::Gear | DraftKind::Track => {
                     painter.line_segment([a, b], Stroke::new(1.5, color));
                 }
             }

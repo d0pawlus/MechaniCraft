@@ -57,3 +57,4 @@ Uwagi z review podglądu, odłożone.
 - Tarcie zależne od siły nacisku: siła przegubu zależy wtedy od niewiadomych, więc potrzebna jest iteracja.
 - Moment bezwładności kół zębatych i pasowych. Dziś masę mają tylko węzły i człony.
 - Napęd wprost na kole bez członu (koło „on its own”). Dziś trzeba dorysować korbę.
+- Tory zamknięte (rowek krzywki): splajn okresowy i parametr liczony modulo długość.
