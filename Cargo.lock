@@ -1349,6 +1349,7 @@ dependencies = [
  "mc-edit",
  "mc-kineto",
  "mc-opt",
+ "mc-synth",
  "mc-view",
  "pollster 0.4.0",
  "rfd",
@@ -1433,6 +1434,16 @@ dependencies = [
  "mc-core",
  "mc-kineto",
  "mc-motion",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mc-synth"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "mc-core",
+ "mc-edit",
  "thiserror 2.0.21",
 ]
 

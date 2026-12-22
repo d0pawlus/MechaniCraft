@@ -4,10 +4,12 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use mc_edit::{Canvas, Editor, Sketch, Status, from_json};
+use mc_synth::Design;
 use mc_view::{Camera, Channel, Document, Imported, Playback, read_sam};
 
 use crate::files::{self, FileEvent, Inbox, Wanted};
 use crate::optimize_ui::Optimization;
+use crate::wizard_ui::Wizard;
 
 /// Bundled example, shown at start so the web build has something to play.
 const DEMO_NAME: &str = "slider-crank (demo)";
@@ -52,6 +54,10 @@ pub(crate) enum Command {
     Optimize(bool),
     /// Take over the best design found.
     UseDesign,
+    /// Open the window with the wizards.
+    Wizard,
+    /// Start a project with the linkage from the wizard.
+    CreateDesign,
     /// Choose a file for something inside the project.
     Load(Wanted),
     #[cfg(not(target_arch = "wasm32"))]
@@ -67,6 +73,10 @@ enum Action {
         name: String,
         bytes: Vec<u8>,
         path: Option<PathBuf>,
+    },
+    Design {
+        name: &'static str,
+        design: Box<Design>,
     },
     Close,
 }
@@ -106,6 +116,7 @@ pub struct ViewerApp {
     pub(crate) generation: u64,
 
     pub(crate) optimization: Optimization,
+    pub(crate) wizard: Wizard,
 
     pub(crate) mode: Mode,
     pub(crate) error: Option<String>,
@@ -148,6 +159,7 @@ impl ViewerApp {
             path_node: None,
             generation: 0,
             optimization: Optimization::default(),
+            wizard: Wizard::default(),
             mode: Mode::Edit,
             error: None,
             inbox: Inbox::default(),
@@ -194,6 +206,7 @@ impl ViewerApp {
         self.formula = None;
         self.path_node = None;
         self.reset_optimizer();
+        self.wizard.open = false;
         self.error = None;
     }
 
@@ -301,11 +314,23 @@ impl ViewerApp {
             }
             Action::Demo => self.open(DEMO_NAME, DEMO.as_bytes(), None),
             Action::Open { name, bytes, path } => self.open(&name, &bytes, path),
+            Action::Design { name, design } => self.start_with(name, *design),
             Action::Close => {
                 self.close_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+    }
+
+    /// New project with a linkage from a wizard. It counts as not saved.
+    fn start_with(&mut self, name: &str, design: Design) {
+        self.replace(name, Editor::default());
+        self.edit(|s| {
+            *s = design.sketch;
+            Ok(())
+        });
+        self.set_mode(Mode::View);
+        self.path_node = design.traced.or(self.path_node);
     }
 
     pub(crate) fn queue(&mut self, command: Command, ctx: &egui::Context) {
@@ -323,6 +348,13 @@ impl ViewerApp {
             Command::Show(mode) => self.set_mode(mode),
             Command::Optimize(start) => self.run_optimizer(start),
             Command::UseDesign => self.use_design(),
+            Command::Wizard => self.wizard.open = true,
+            Command::CreateDesign => {
+                if let Some((name, design)) = self.wizard.design() {
+                    let design = Box::new(design);
+                    self.request(Action::Design { name, design }, ctx);
+                }
+            }
             // Comes back as a close request, which asks about unsaved changes.
             #[cfg(not(target_arch = "wasm32"))]
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -354,7 +386,9 @@ impl ViewerApp {
             if let Some(command) = self.command.take() {
                 self.execute(command, ctx);
             }
-            self.shortcuts(ctx);
+            if !self.wizard.open {
+                self.shortcuts(ctx);
+            }
         }
         self.handle_files(ctx);
         if ctx.input(|i| i.viewport().close_requested())
@@ -495,6 +529,7 @@ impl ViewerApp {
             Mode::Edit => self.edit_area(ui),
             Mode::Optimize => self.optimize_area(ui),
         }
+        self.wizard_window(ui.ctx());
         self.confirm_dialog(ui.ctx());
     }
 
@@ -513,6 +548,9 @@ impl ViewerApp {
             }
             if self.path.is_some() && ui.button("Save as…").clicked() {
                 self.queue(Command::Save { choose_name: true }, ui.ctx());
+            }
+            if ui.button("Wizard…").clicked() {
+                self.queue(Command::Wizard, ui.ctx());
             }
             if ui.button("Demo").clicked() {
                 self.queue(Command::Demo, ui.ctx());
