@@ -1,11 +1,12 @@
 //! Getting projects in and out: dialogs, drag and drop, saving.
 //!
-//! In the browser reading is asynchronous, so everything arrives through the
-//! [`Inbox`], also on the desktop.
+//! Dialogs and browser files are asynchronous, so everything arrives through
+//! the [`Inbox`].
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eframe::egui;
@@ -29,21 +30,66 @@ pub enum FileEvent {
         path: Option<PathBuf>,
         sketch: Box<Sketch>,
     },
+    /// A file was read for something inside the project.
+    Loaded {
+        what: Wanted,
+        name: String,
+        bytes: Vec<u8>,
+    },
     Failed(String),
+}
+
+/// What a chosen file is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    Project,
+    /// Motion of part `part` of the drive on `element`.
+    Motion {
+        element: u32,
+        part: usize,
+    },
 }
 
 /// File events waiting to be handled by the app.
 #[derive(Debug, Clone, Default)]
-pub struct Inbox(Arc<Mutex<Vec<FileEvent>>>);
+pub struct Inbox {
+    events: Arc<Mutex<Vec<FileEvent>>>,
+    /// A dialog is open; a second one would only hide behind it.
+    dialog: Arc<AtomicBool>,
+}
 
 impl Inbox {
     fn lock(&self) -> MutexGuard<'_, Vec<FileEvent>> {
         // A panic while pushing cannot leave the vector inconsistent.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.events.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn push(&self, item: FileEvent) {
         self.lock().push(item);
+    }
+
+    /// Claims the only dialog slot; `false` when a dialog is open already.
+    fn open_dialog(&self) -> bool {
+        !self.dialog.swap(true, Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub fn pretend_waiting(&self, waiting: bool) {
+        self.dialog.store(waiting, Ordering::Relaxed);
+    }
+
+    /// Whether a dialog is open.
+    pub fn is_waiting(&self) -> bool {
+        self.dialog.load(Ordering::Relaxed)
+    }
+
+    /// Ends the dialog, with what came out of it.
+    fn close_dialog(&self, event: Option<FileEvent>, ctx: &egui::Context) {
+        self.dialog.store(false, Ordering::Relaxed);
+        if let Some(event) = event {
+            self.push(event);
+        }
+        ctx.request_repaint();
     }
 
     /// Removes and returns everything received so far.
@@ -67,64 +113,102 @@ pub fn suggested_name(name: &str) -> String {
     format!("{stem}.{EXTENSION}")
 }
 
-/// Name and extensions of the open-dialog filter.
-const OPEN_FILTER: &str = "MechaniCraft or SAM project";
-const OPEN_EXT: [&str; 4] = [EXTENSION, "sam", "SAM", "Sam"];
-
-/// Shows the open-file dialog; the chosen file arrives in `inbox`.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn pick_file(inbox: &Inbox, _ctx: &egui::Context) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter(OPEN_FILTER, &OPEN_EXT)
-        .pick_file()
-    else {
-        return;
-    };
-    inbox.push(read_path(&path));
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn read_path(path: &Path) -> FileEvent {
-    opened(path, std::fs::read(path).map_err(|e| e.to_string()))
-}
-
-/// Shows the open-file dialog; the chosen file arrives in `inbox`.
-#[cfg(target_arch = "wasm32")]
-pub fn pick_file(inbox: &Inbox, ctx: &egui::Context) {
-    let dialog = rfd::AsyncFileDialog::new().add_filter(OPEN_FILTER, &OPEN_EXT);
-    let inbox = inbox.clone();
-    let ctx = ctx.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        if let Some(file) = dialog.pick_file().await {
-            inbox.push(opened(Path::new(&file.file_name()), Ok(file.read().await)));
-            ctx.request_repaint();
+impl Wanted {
+    /// Dialog with the file types that fit.
+    fn dialog(self) -> rfd::AsyncFileDialog {
+        let dialog = rfd::AsyncFileDialog::new();
+        match self {
+            Self::Project => dialog.add_filter(
+                "MechaniCraft or SAM project",
+                &[EXTENSION, "sam", "SAM", "Sam"],
+            ),
+            // Motion files come with any extension.
+            Self::Motion { .. } => dialog,
         }
+    }
+}
+
+/// Runs a dialog without blocking the window.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_dialog(work: impl Future<Output = ()> + Send + 'static) {
+    std::thread::spawn(move || pollster::block_on(work));
+}
+
+/// Runs a dialog without blocking the page.
+#[cfg(target_arch = "wasm32")]
+fn run_dialog(work: impl Future<Output = ()> + 'static) {
+    wasm_bindgen_futures::spawn_local(work);
+}
+
+/// Shows the open-file dialog; the chosen file arrives in `inbox`.
+pub fn pick_file(inbox: &Inbox, ctx: &egui::Context, what: Wanted) {
+    if !inbox.open_dialog() {
+        return;
+    }
+    let (inbox, ctx) = (inbox.clone(), ctx.clone());
+    // Created here: macOS wants its dialogs on the main thread.
+    let chosen = what.dialog().pick_file();
+    run_dialog(async move {
+        let event = match chosen.await {
+            Some(file) => Some(read_chosen(&file, what).await),
+            None => None,
+        };
+        inbox.close_dialog(event, &ctx);
     });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_chosen(file: &rfd::FileHandle, what: Wanted) -> FileEvent {
+    read_path(file.path(), what)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn read_chosen(file: &rfd::FileHandle, what: Wanted) -> FileEvent {
+    opened(Path::new(&file.file_name()), Ok(file.read().await), what)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_path(path: &Path, what: Wanted) -> FileEvent {
+    opened(path, std::fs::read(path).map_err(|e| e.to_string()), what)
 }
 
 /// Writes `sketch` to `target`, or to a file chosen in a dialog. Nothing
 /// arrives in `inbox` when the dialog is cancelled.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save(inbox: &Inbox, target: Option<&Path>, name: &str, sketch: &Sketch) {
-    let event = match target {
-        Some(path) => write_project(path, sketch),
-        None => {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("MechaniCraft project", &[EXTENSION])
-                .set_file_name(suggested_name(name))
-                .save_file()
-            else {
-                return;
-            };
-            write_chosen(&path, sketch)
-        }
-    };
-    inbox.push(event);
+pub fn save(
+    inbox: &Inbox,
+    ctx: &egui::Context,
+    target: Option<&Path>,
+    name: &str,
+    sketch: &Sketch,
+) {
+    if let Some(path) = target {
+        inbox.push(write_project(path, sketch));
+        return;
+    }
+    if !inbox.open_dialog() {
+        return;
+    }
+    let (inbox, ctx, sketch) = (inbox.clone(), ctx.clone(), sketch.clone());
+    let chosen = rfd::AsyncFileDialog::new()
+        .add_filter("MechaniCraft project", &[EXTENSION])
+        .set_file_name(suggested_name(name))
+        .save_file();
+    run_dialog(async move {
+        let event = chosen.await.map(|f| write_chosen(f.path(), &sketch));
+        inbox.close_dialog(event, &ctx);
+    });
 }
 
 /// Downloads `sketch` as a file.
 #[cfg(target_arch = "wasm32")]
-pub fn save(inbox: &Inbox, _target: Option<&Path>, name: &str, sketch: &Sketch) {
+pub fn save(
+    inbox: &Inbox,
+    _ctx: &egui::Context,
+    _target: Option<&Path>,
+    name: &str,
+    sketch: &Sketch,
+) {
     let name = suggested_name(name);
     inbox.push(match crate::web::download(&name, &to_json(sketch)) {
         Ok(()) => FileEvent::Saved {
@@ -218,7 +302,7 @@ fn temp_name(path: &Path, attempt: u32) -> PathBuf {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn receive_dropped(inbox: &Inbox, _ctx: &egui::Context, files: Vec<egui::DroppedFileHandle>) {
     for file in files {
-        inbox.push(opened(file.path(), file.bytes()));
+        inbox.push(opened(file.path(), file.bytes(), Wanted::Project));
     }
 }
 
@@ -230,22 +314,23 @@ pub fn receive_dropped(inbox: &Inbox, ctx: &egui::Context, files: Vec<egui::Drop
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let bytes = file.bytes_async().await;
-            inbox.push(opened(file.path(), bytes));
+            inbox.push(opened(file.path(), bytes, Wanted::Project));
             ctx.request_repaint();
         });
     }
 }
 
-fn opened(path: &Path, bytes: Result<Vec<u8>, String>) -> FileEvent {
+fn opened(path: &Path, bytes: Result<Vec<u8>, String>, what: Wanted) -> FileEvent {
     let name = display_name(path);
-    match bytes {
-        Ok(bytes) => FileEvent::Opened {
+    match (bytes, what) {
+        (Ok(bytes), Wanted::Project) => FileEvent::Opened {
             name,
             bytes,
             // Browsers only give a file name, which cannot be written to.
             path: cfg!(not(target_arch = "wasm32")).then(|| path.to_owned()),
         },
-        Err(err) => FileEvent::Failed(format!("{name}: {err}")),
+        (Ok(bytes), what) => FileEvent::Loaded { what, name, bytes },
+        (Err(err), _) => FileEvent::Failed(format!("{name}: {err}")),
     }
 }
 
@@ -294,7 +379,7 @@ mod tests {
 
     #[test]
     fn read_path_reports_missing_file_with_its_name() {
-        let event = read_path(Path::new("/definitely/missing/x.sam"));
+        let event = read_path(Path::new("/definitely/missing/x.sam"), Wanted::Project);
         assert!(
             matches!(&event, FileEvent::Failed(e) if e.starts_with("x.sam: ")),
             "{event:?}"

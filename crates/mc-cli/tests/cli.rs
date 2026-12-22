@@ -396,7 +396,7 @@ fn analyze_partial_result_exits_with_2() {
 
     let csv = fs::read_to_string(&out).unwrap();
     let rows = csv.lines().count();
-    assert!(rows >= 2 && rows < 38, "rows = {rows}");
+    assert!((2..38).contains(&rows), "rows = {rows}");
     assert!(csv.starts_with("step,t,X1,Y1"));
 }
 

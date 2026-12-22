@@ -171,10 +171,10 @@ impl Loads {
             }
         }
 
-        if let Some(g) = self.gravity {
-            if !(g.value.is_finite() && g.angle.is_finite()) {
-                return Err(LoadError::NonFiniteGravity);
-            }
+        if let Some(g) = self.gravity
+            && !(g.value.is_finite() && g.angle.is_finite())
+        {
+            return Err(LoadError::NonFiniteGravity);
         }
 
         for f in &self.forces {
@@ -250,11 +250,7 @@ mod tests {
 
     fn drive_law() -> InputLaw {
         InputLaw {
-            segments: vec![Segment::Linear {
-                duration: 1.0,
-                steps: 10,
-                displacement: 1.0,
-            }],
+            segments: vec![Segment::linear(1.0, 10, 1.0)],
         }
     }
 

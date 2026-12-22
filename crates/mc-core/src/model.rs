@@ -514,11 +514,7 @@ mod tests {
 
     fn drive_law() -> InputLaw {
         InputLaw {
-            segments: vec![Segment::Linear {
-                duration: 1.0,
-                steps: 10,
-                displacement: 2.0 * PI,
-            }],
+            segments: vec![Segment::linear(1.0, 10, 2.0 * PI)],
         }
     }
 

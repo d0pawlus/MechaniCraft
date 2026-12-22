@@ -4,7 +4,10 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 
 > Projekt clean-room: nie zawiera kodu, zasobów ani plików przykładowych innych programów. Import plików `.SAM` (SAM 8.5) służy wyłącznie interoperacyjności.
 
-## Stan: faza 4, edytor
+## Stan: faza 5, elementy i prawa ruchu
+- Prawa ruchu: stała prędkość, harmoniczne, cykloidalne, wielomian 3-4-5, trapezowe, splajn przez punkty i plik ruchu (`t u` albo `t u v a` w SI). Ruch składa się z dowolnej liczby części, panel napędu pokazuje podgląd przebiegu.
+
+Faza 4:
 - Edytor w `mcraft-view` (tryb Edit): rysowanie belek i suwaków przeciąganiem z przyciąganiem do węzłów i siatki, podpory, napędy, masy, grawitacja, połączenia sztywne, cofanie i ponawianie. Pasek na dole mówi, czego brakuje do ruchu; niedokończony mechanizm też można zapisać.
 - Własny format `.mcraft` (JSON z numerem wersji). Plik `.SAM` otwiera się do edycji, ale zapis tworzy zawsze nowy `.mcraft`.
 
@@ -13,11 +16,10 @@ Faza 3:
 
 Faza 1 i 2:
 - Elementy: belka (także jako siłownik liniowy), suwak, przegub (`HINGE`), napęd obrotowy (`ROTMOTOR`), podpory x/y/kąt.
-- Ruch wejściowy: liniowy (wiele segmentów).
 - Wyniki: położenia, prędkości i przyspieszenia wszystkich współrzędnych (Newton-Raphson).
 - Obciążenia: masy węzłowe, masy i momenty bezwładności członów, grawitacja, siły zewnętrzne w węzłach (także tablicowe, zależne od położenia węzła), wczytywane również z `.SAM`.
 - Kinetostatyka (analiza quasi-statyczna): moment lub siła napędowa i moc każdego wejścia, reakcje na współrzędnych zablokowanych, siły normalne belek.
-- Import `.SAM` (podzbiór); nieobsługiwana treść daje czytelny błąd z numerem linii.
+- Import `.SAM` (podzbiór); nieobsługiwana treść daje czytelny błąd z numerem linii. Z `.SAM` wczytywane są belki, suwaki, przeguby, napędy obrotowe i ruch `CLINEAR`; pozostałe elementy i prawa ruchu są dostępne tylko w edytorze i formacie `.mcraft`.
 
 Ograniczenia (szczegóły i plan prac w [backlogu](docs/backlog.md)):
 - Tablic sił nie da się jeszcze edytować (są zachowywane), a dwóch istniejących węzłów nie da się scalić.
@@ -65,4 +67,5 @@ Testy na przykładach SAM czytają je z `SAM_EXAMPLES_DIR` (domyślnie `C:\Users
 - [Plan fazy 2](docs/superpowers/plans/2026-11-09-phase2-kinetostatics.md)
 - [Plan fazy 3](docs/superpowers/plans/2026-11-19-phase3-viewer.md)
 - [Projekt fazy 4](docs/superpowers/specs/2026-12-22-phase4-editor-design.md) i [plan fazy 4](docs/superpowers/plans/2026-12-22-phase4-editor.md)
+- [Projekt fazy 5](docs/superpowers/specs/2026-12-22-phase5-elements-design.md)
 - [Backlog fazy 1](docs/backlog-phase1.md) i [backlog kolejnych faz](docs/backlog.md)

@@ -164,11 +164,7 @@ mod tests {
 
     fn law() -> InputLaw {
         InputLaw {
-            segments: vec![Segment::Linear {
-                duration: 1.0,
-                steps: 4,
-                displacement: 1.0,
-            }],
+            segments: vec![Segment::linear(1.0, 4, 1.0)],
         }
     }
 

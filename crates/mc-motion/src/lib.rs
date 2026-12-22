@@ -5,37 +5,68 @@
 //! position `u`, velocity `v` and acceleration `a` of the input coordinate at
 //! a given time.
 
+mod profile;
+mod spline;
+mod table;
+
+use thiserror::Error;
+
+pub use profile::Profile;
+pub use spline::{CubicSpline, Ends};
+pub use table::{MAX_ROWS, MotionFile, MotionTable, parse_motion_file};
+
+/// Errors in the description of a curve or in a motion file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum CurveError {
+    #[error("a curve needs at least two points")]
+    TooFewRows,
+    #[error("row {row} is not finite or its first value does not increase")]
+    BadRow { row: usize },
+    #[error("line {line} does not have 2 or 4 numbers, or not as many as the lines before")]
+    BadLine { line: usize },
+    #[error("more than {MAX_ROWS} rows")]
+    TooManyRows,
+    #[error("the values are too large or too close together")]
+    OutOfRange,
+    #[error("the acceleration part of a trapezoidal motion must be above 0 and at most 0.5")]
+    BadRamp,
+}
+
 /// One piece of an input motion law.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Segment {
-    /// Constant-velocity ramp: moves by `displacement` over `duration`.
-    ///
-    /// `steps` is the number of equal time intervals used when building the
-    /// time grid. A value of `0` is treated as `1`.
-    Linear {
-        duration: f64,
-        steps: u32,
-        displacement: f64,
-    },
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    /// Duration in seconds.
+    pub duration: f64,
+    /// Number of equal time intervals used when building the time grid. A
+    /// value of `0` is treated as `1`.
+    pub steps: u32,
+    /// Factor applied to the profile. For the profiles that go from 0 to 1 it
+    /// is the distance moved.
+    pub displacement: f64,
+    pub profile: Profile,
 }
 
 impl Segment {
-    fn duration(&self) -> f64 {
-        match *self {
-            Segment::Linear { duration, .. } => duration,
+    /// Constant-velocity ramp: moves by `displacement` over `duration`.
+    pub fn linear(duration: f64, steps: u32, displacement: f64) -> Self {
+        Self {
+            duration,
+            steps,
+            displacement,
+            profile: Profile::Linear,
         }
     }
 
-    fn displacement(&self) -> f64 {
-        match *self {
-            Segment::Linear { displacement, .. } => displacement,
-        }
+    /// Distance between the start and the end of the segment.
+    pub fn travel(&self) -> f64 {
+        self.displacement * self.profile.end()
     }
 
-    fn steps(&self) -> u32 {
-        match *self {
-            Segment::Linear { steps, .. } => steps.max(1),
-        }
+    /// Motion relative to the start, at `time` after the start.
+    fn eval(&self, time: f64) -> (f64, f64, f64) {
+        let (d, t) = (self.displacement, self.duration);
+        let (w, dw, ddw) = self.profile.eval((time / t).min(1.0));
+        (d * w, d * dw / t, d * ddw / (t * t))
     }
 }
 
@@ -56,8 +87,7 @@ impl InputLaw {
     /// - `t < 0` is clamped to the start: `u` is the start position and
     ///   `v = a = 0`.
     /// - At a segment boundary the segment that starts at `t` is used.
-    /// - `t == duration()` returns the end position with the velocity of the
-    ///   last segment and `a = 0`.
+    /// - `t == duration()` returns the state at the end of the last segment.
     /// - `t > duration()` returns the end position with `v = a = 0`.
     pub fn eval(&self, t: f64) -> (f64, f64, f64) {
         if t < 0.0 {
@@ -67,31 +97,24 @@ impl InputLaw {
         let ends = self.segment_ends();
         let mut t_start = 0.0;
         let mut u_start = 0.0;
-        let mut last_velocity = 0.0;
+        // Velocity and acceleration at the end of the last segment.
+        let mut last = (0.0, 0.0);
 
         for (segment, &t_end) in self.segments.iter().zip(&ends) {
-            let duration = segment.duration();
-            let displacement = segment.displacement();
-            let velocity = if duration > 0.0 {
-                displacement / duration
-            } else {
-                0.0
-            };
-
             if t < t_end {
-                let u = u_start + velocity * (t - t_start);
-                return (u, velocity, 0.0);
+                let (u, v, a) = segment.eval(t - t_start);
+                return (u_start + u, v, a);
             }
-
             t_start = t_end;
-            u_start += displacement;
-            if duration > 0.0 {
-                last_velocity = velocity;
+            u_start += segment.travel();
+            if segment.duration > 0.0 {
+                let (_, v, a) = segment.eval(segment.duration);
+                last = (v, a);
             }
         }
 
         if t == t_start {
-            (u_start, last_velocity, 0.0)
+            (u_start, last.0, last.1)
         } else {
             (u_start, 0.0, 0.0)
         }
@@ -110,9 +133,9 @@ impl InputLaw {
         let mut t_start = 0.0;
 
         for (segment, &t_end) in self.segments.iter().zip(&ends) {
-            let duration = segment.duration();
+            let duration = segment.duration;
             if duration > 0.0 {
-                let steps = segment.steps();
+                let steps = segment.steps.max(1);
                 for i in 1..steps {
                     let point = t_start + duration * f64::from(i) / f64::from(steps);
                     if point > grid[grid.len() - 1] && point < t_end {
@@ -135,7 +158,7 @@ impl InputLaw {
         let mut ends = Vec::with_capacity(self.segments.len());
         let mut t = 0.0;
         for segment in &self.segments {
-            t += segment.duration();
+            t += segment.duration;
             ends.push(t);
         }
         ends
@@ -155,16 +178,8 @@ mod tests {
     fn two_segment_law() -> InputLaw {
         InputLaw {
             segments: vec![
-                Segment::Linear {
-                    duration: 1.0,
-                    steps: 10,
-                    displacement: 1.0,
-                },
-                Segment::Linear {
-                    duration: 2.0,
-                    steps: 10,
-                    displacement: -1.0,
-                },
+                Segment::linear(1.0, 10, 1.0),
+                Segment::linear(2.0, 10, -1.0),
             ],
         }
     }
@@ -172,11 +187,7 @@ mod tests {
     #[test]
     fn linear_eval() {
         let law = InputLaw {
-            segments: vec![Segment::Linear {
-                duration: 1.0,
-                steps: 36,
-                displacement: 2.0 * PI,
-            }],
+            segments: vec![Segment::linear(1.0, 36, 2.0 * PI)],
         };
         let (u, v, a) = law.eval(0.5);
         assert_abs_diff_eq!(u, PI, epsilon = POS_TOL);
@@ -219,11 +230,7 @@ mod tests {
         // d * n / n is not always d in IEEE doubles, so the last grid point
         // must be the same accumulated end time that eval and duration use.
         let law = InputLaw {
-            segments: vec![Segment::Linear {
-                duration: 0.1,
-                steps: 3,
-                displacement: 1.0,
-            }],
+            segments: vec![Segment::linear(0.1, 3, 1.0)],
         };
         let grid = law.time_grid();
         assert_eq!(*grid.last().unwrap(), law.duration());
@@ -246,20 +253,55 @@ mod tests {
     #[test]
     fn zero_duration_segment_adds_no_points() {
         let law = InputLaw {
-            segments: vec![
-                Segment::Linear {
-                    duration: 0.0,
-                    steps: 5,
-                    displacement: 1.0,
-                },
-                Segment::Linear {
-                    duration: 1.0,
-                    steps: 2,
-                    displacement: 1.0,
-                },
-            ],
+            segments: vec![Segment::linear(0.0, 5, 1.0), Segment::linear(1.0, 2, 1.0)],
         };
         let grid = law.time_grid();
         assert_eq!(grid, vec![0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn mixed_profiles_join_and_match_differences() {
+        let law = InputLaw {
+            segments: vec![
+                Segment {
+                    profile: Profile::Harmonic,
+                    ..Segment::linear(0.7, 10, 2.0)
+                },
+                Segment {
+                    profile: Profile::spline(vec![[0.0, 0.0], [0.4, 1.0], [1.0, 0.0]]).unwrap(),
+                    ..Segment::linear(1.1, 10, -3.0)
+                },
+                Segment {
+                    profile: Profile::table(vec![[0.0, 1.0, 0.0, 0.0], [2.0, 1.5, 0.3, 0.0]])
+                        .unwrap(),
+                    ..Segment::linear(2.0, 10, 1.0)
+                },
+            ],
+        };
+        assert_abs_diff_eq!(law.eval(0.7).0, 2.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(law.eval(1.8).0, 2.0, epsilon = 1e-12);
+        // The table keeps its own time scale: the duration is that of the file.
+        let end = law.eval(law.duration());
+        assert_abs_diff_eq!(end.0, 2.5, epsilon = 1e-12);
+        assert_abs_diff_eq!(end.1, 0.3, epsilon = 1e-12);
+
+        let h = 1e-6;
+        for i in 0..200 {
+            let t = (f64::from(i) + 0.37) * law.duration() / 200.0;
+            let ((u0, v0, _), (_, v, a), (u1, v1, _)) =
+                (law.eval(t - h), law.eval(t), law.eval(t + h));
+            assert_abs_diff_eq!((u1 - u0) / (2.0 * h), v, epsilon = 1e-5);
+            assert_abs_diff_eq!((v1 - v0) / (2.0 * h), a, epsilon = 1e-3);
+        }
+    }
+
+    #[test]
+    fn grid_does_not_depend_on_the_profile() {
+        let linear = two_segment_law();
+        let mut other = linear.clone();
+        other.segments[0].profile = Profile::Cycloidal;
+        other.segments[1].profile =
+            Profile::table(vec![[0.0, 0.0, 0.0, 0.0], [7.0, 1.0, 0.0, 0.0]]).unwrap();
+        assert_eq!(linear.time_grid(), other.time_grid());
     }
 }

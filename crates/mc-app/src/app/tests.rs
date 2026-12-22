@@ -540,3 +540,87 @@ fn quit_shortcut_commits_the_typed_value_and_asks_to_close() {
     assert_eq!(node_x(&h, 2), 0.09);
     assert!(h.state().editor.is_dirty());
 }
+
+// --- motion laws -------------------------------------------------------------
+
+/// Demo in edit mode with its driven link selected.
+fn demo_drive() -> Ui {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "Edit");
+    let sketch = h.state().editor.sketch().clone();
+    let driven = sketch
+        .links
+        .iter()
+        .find(|l| sketch.drive_of(l.nr).is_some())
+        .expect("the demo is driven")
+        .nr;
+    let link = Some(mc_edit::Selection::Link(driven));
+    h.state_mut().canvas.select(link);
+    h.run_steps(3);
+    h
+}
+
+fn first_part(h: &Ui) -> mc_edit::Step {
+    h.state().editor.sketch().inputs[0].motion[0].clone()
+}
+
+#[test]
+fn motion_law_is_chosen_from_the_list_and_animated() {
+    let mut h = demo_drive();
+    h.get_by_label("Law").click();
+    h.run_steps(3);
+    h.get_by_label("Cycloidal").click();
+    h.run_steps(3);
+    assert_eq!(first_part(&h).law, mc_edit::Law::Cycloidal);
+    press(&mut h, "View");
+    let doc = h.state().doc.as_ref().expect("still runs");
+    let law = &doc.project.mechanism.inputs[0].law;
+    assert!(law.eval(0.0).1.abs() < 1e-12, "starts at rest");
+}
+
+#[test]
+fn motion_file_arrives_in_the_chosen_part() {
+    let mut h = demo_drive();
+    let element = h.state().editor.sketch().inputs[0].element;
+    let load = |h: &mut Ui, bytes: &[u8]| {
+        h.state().inbox.push(FileEvent::Loaded {
+            what: Wanted::Motion { element, part: 0 },
+            name: "cam.txt".into(),
+            bytes: bytes.to_vec(),
+        });
+        h.run_steps(3);
+    };
+    load(&mut h, b"0 0 0 0\n2 1 0 0\n");
+    assert!(matches!(first_part(&h).law, mc_edit::Law::Table(_)));
+    assert_eq!(first_part(&h).duration, 2.0);
+
+    let before = first_part(&h);
+    load(&mut h, b"not a motion");
+    let err = h.state().error.clone().unwrap();
+    assert!(err.starts_with("cam.txt: "), "{err}");
+    assert_eq!(first_part(&h), before);
+}
+
+#[test]
+fn parts_can_be_added_and_removed() {
+    let mut h = demo_drive();
+    press(&mut h, "Add part");
+    let parts = |h: &Ui| h.state().editor.sketch().inputs[0].motion.len();
+    assert_eq!(parts(&h), 2);
+    h.get_all_by_label("Remove").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(parts(&h), 1);
+}
+
+#[test]
+fn nothing_replaces_the_project_while_a_file_dialog_is_open() {
+    let mut h = harness(ViewerApp::new());
+    h.state().inbox.pretend_waiting(true);
+    h.run_steps(2);
+    press(&mut h, "New");
+    assert_eq!(h.state().name, DEMO_NAME);
+    h.state().inbox.pretend_waiting(false);
+    h.run_steps(2);
+    press(&mut h, "New");
+    assert_eq!(h.state().name, NEW_NAME);
+}

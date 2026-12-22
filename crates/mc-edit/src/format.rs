@@ -6,8 +6,12 @@ use thiserror::Error;
 use crate::sketch::{EditError, Sketch};
 
 const FORMAT: &str = "mechanicraft";
-/// Increase on every change of [`Sketch`] that old versions cannot read.
-const VERSION: u32 = 1;
+/// Increase on every change of [`Sketch`] that old versions cannot read. Older
+/// files stay readable through defaults of new fields.
+///
+/// - 1: first version
+/// - 2: motion laws
+const VERSION: u32 = 2;
 
 /// Errors reading a `.mcraft` file.
 #[derive(Debug, Error)]

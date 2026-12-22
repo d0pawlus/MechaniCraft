@@ -3,8 +3,10 @@
 use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
 
+use mc_motion::{MotionFile, parse_motion_file};
+
 use crate::sketch::{
-    Angle, Coupling, EditError, ForceBy, Input, Link, LinkShape, Node, Sketch, Step,
+    Angle, Coupling, EditError, ForceBy, Input, Law, Link, LinkShape, Node, Sketch, Step,
 };
 
 /// Angle numbers start here, above the usual node numbers (as in SAM).
@@ -158,20 +160,13 @@ impl Sketch {
     /// drives: the solver needs the same grid for all of them.
     fn new_motion(&self, travel: f64) -> Vec<Step> {
         let Some(other) = self.inputs.first() else {
-            return vec![Step {
-                duration: DEFAULT_DURATION,
-                steps: DEFAULT_STEPS,
-                travel,
-            }];
+            return vec![Step::linear(DEFAULT_DURATION, DEFAULT_STEPS, travel)];
         };
         let total: f64 = other.motion.iter().map(|s| s.duration).sum();
         other
             .motion
             .iter()
-            .map(|s| Step {
-                travel: travel * s.duration / total,
-                ..*s
-            })
+            .map(|s| Step::linear(s.duration, s.steps, travel * s.duration / total))
             .collect()
     }
 
@@ -196,6 +191,7 @@ impl Sketch {
                     s.steps = step.steps;
                     if own {
                         s.travel = step.travel;
+                        s.law = step.law.clone();
                     }
                 }
                 None if own => return Err(EditError::BadMotion(element)),
@@ -203,6 +199,73 @@ impl Sketch {
             }
         }
         Ok(())
+    }
+
+    /// Adds a part at the end of the motion of every drive, because they share
+    /// one time grid. It holds still until it gets a travel.
+    pub fn add_part(&mut self) -> Result<(), EditError> {
+        self.check_even_parts()?;
+        for input in &mut self.inputs {
+            if let Some(last) = input.motion.last() {
+                let part = Step::linear(last.duration, last.steps, 0.0);
+                input.motion.push(part);
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes part `index` of the motion of every drive.
+    pub fn remove_part(&mut self, index: usize) -> Result<(), EditError> {
+        self.check_even_parts()?;
+        for input in &mut self.inputs {
+            if input.motion.len() < 2 {
+                return Err(EditError::LastPart);
+            }
+            if index < input.motion.len() {
+                input.motion.remove(index);
+            }
+        }
+        Ok(())
+    }
+
+    /// Imported drives may share a time grid without sharing its division.
+    fn check_even_parts(&self) -> Result<(), EditError> {
+        let timing = |i: &Input| -> Vec<(f64, u32)> {
+            i.motion.iter().map(|s| (s.duration, s.steps)).collect()
+        };
+        let mut all = self.inputs.iter().map(timing);
+        let first = all.next();
+        if all.all(|t| Some(&t) == first.as_ref()) {
+            Ok(())
+        } else {
+            Err(EditError::UnevenParts)
+        }
+    }
+
+    /// Makes part `index` of the motion of `element` follow a motion file with
+    /// the columns `t u` or `t u v a` in SI units. The duration of the file
+    /// applies to all drives.
+    pub fn load_motion(&mut self, element: u32, index: usize, text: &str) -> Result<(), EditError> {
+        let file = parse_motion_file(text).map_err(|why| EditError::BadCurve { element, why })?;
+        let old = self
+            .inputs
+            .iter()
+            .find(|i| i.element == element)
+            .and_then(|i| i.motion.get(index))
+            .ok_or(EditError::BadMotion(element))?;
+        // Checked by the parser: at least two rows.
+        let length = |first: f64, last: f64| last - first;
+        let (duration, law) = match file {
+            MotionFile::Positions(p) => (length(p[0][0], p[p.len() - 1][0]), Law::Spline(p)),
+            MotionFile::Full(p) => (length(p[0][0], p[p.len() - 1][0]), Law::Table(p)),
+        };
+        let step = Step {
+            duration,
+            steps: old.steps,
+            travel: 1.0,
+            law,
+        };
+        self.set_step(element, index, step)
     }
 
     /// Links that share a node with link `nr`, as `(node, link)`.

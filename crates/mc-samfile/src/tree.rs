@@ -449,7 +449,7 @@ ENDSAM
             .get("CLINEAR")
             .unwrap();
         assert_eq!(clinear.num::<u32>("NSTEPS").unwrap(), 36);
-        assert_eq!(clinear.num::<f64>("MOTION").unwrap(), 6.283185307179586);
+        assert_eq!(clinear.num::<f64>("MOTION").unwrap(), std::f64::consts::TAU);
 
         assert_eq!(
             tree.get("WCS").unwrap().get("DEFAULT").unwrap().rows.len(),

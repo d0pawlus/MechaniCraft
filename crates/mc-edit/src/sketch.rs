@@ -5,7 +5,7 @@ use mc_core::{
     SolveError, check_start,
 };
 use mc_kineto::{ElementInertia, ForceArg, ForceTable, LoadError, Loads, NodalForce, NodeMass};
-use mc_motion::{InputLaw, Segment};
+use mc_motion::{CurveError, InputLaw, Profile, Segment};
 use mc_samfile::Project;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -32,6 +32,12 @@ pub enum EditError {
         "motion of element {0} needs a positive duration, a finite travel and 1 to {MAX_STEPS} steps in at most {MAX_PARTS} parts"
     )]
     BadMotion(u32),
+    #[error("motion of element {element}: {why}")]
+    BadCurve { element: u32, why: CurveError },
+    #[error("the drives divide the motion into different parts")]
+    UnevenParts,
+    #[error("a motion needs at least one part")]
+    LastPart,
     #[error("link {0} needs an end that is supported in x and y to carry a rotary drive")]
     DriveNeedsGround(u32),
     #[error("link {0} already has a drive")]
@@ -116,13 +122,37 @@ pub struct Coupling {
     pub fixed: bool,
 }
 
-/// One constant-velocity piece of a motion.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// How one piece of a motion gets from its start to its end, see
+/// [`Profile`]. All but the last two go from 0 to 1.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Law {
+    #[default]
+    Linear,
+    Harmonic,
+    Cycloidal,
+    Polynomial,
+    Trapezoidal {
+        ramp: f64,
+    },
+    /// Cubic spline through points `[x, y]`; the range of `x` is stretched to
+    /// the duration.
+    Spline(Vec<[f64; 2]>),
+    /// Samples `[t, u, v, a]`; the range of `t` is stretched to the duration.
+    Table(Vec<[f64; 4]>),
+}
+
+/// One piece of a motion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     pub duration: f64,
     pub steps: u32,
+    /// Factor applied to `law`: the distance moved, unless the law is a curve
+    /// with its own values.
     pub travel: f64,
+    #[serde(default)]
+    pub law: Law,
 }
 
 /// A motion applied to an element (a link length or a coupling angle).
@@ -353,7 +383,15 @@ impl Sketch {
             if !is_valid_motion(&i.motion) {
                 return Err(EditError::BadMotion(i.element));
             }
-            let segments = i.motion.iter().copied().map(Step::to_segment).collect();
+            let segments = i
+                .motion
+                .iter()
+                .map(Step::to_segment)
+                .collect::<Result<_, _>>()
+                .map_err(|why| EditError::BadCurve {
+                    element: i.element,
+                    why,
+                })?;
             b.input(i.element, InputLaw { segments });
         }
         // Links without mass are left out of the loads, so check them here: the
@@ -476,27 +514,59 @@ impl Sketch {
     }
 }
 
-impl Step {
-    fn from_segment(segment: &Segment) -> Self {
-        match *segment {
-            Segment::Linear {
-                duration,
-                steps,
-                displacement,
-            } => Self {
-                duration,
-                steps,
-                travel: displacement,
-            },
+impl Law {
+    fn from_profile(profile: &Profile) -> Self {
+        match profile {
+            Profile::Linear => Self::Linear,
+            Profile::Harmonic => Self::Harmonic,
+            Profile::Cycloidal => Self::Cycloidal,
+            Profile::Polynomial => Self::Polynomial,
+            Profile::Trapezoidal { ramp } => Self::Trapezoidal { ramp: *ramp },
+            Profile::Spline(curve) => Self::Spline(curve.points().to_vec()),
+            Profile::Table(table) => Self::Table(table.rows().to_vec()),
         }
     }
 
-    fn to_segment(self) -> Segment {
-        Segment::Linear {
+    fn to_profile(&self) -> Result<Profile, CurveError> {
+        match self {
+            Self::Linear => Ok(Profile::Linear),
+            Self::Harmonic => Ok(Profile::Harmonic),
+            Self::Cycloidal => Ok(Profile::Cycloidal),
+            Self::Polynomial => Ok(Profile::Polynomial),
+            Self::Trapezoidal { ramp } => Profile::trapezoidal(*ramp),
+            Self::Spline(points) => Profile::spline(points.clone()),
+            Self::Table(rows) => Profile::table(rows.clone()),
+        }
+    }
+}
+
+impl Step {
+    /// Constant-velocity piece.
+    pub fn linear(duration: f64, steps: u32, travel: f64) -> Self {
+        Self {
+            duration,
+            steps,
+            travel,
+            law: Law::Linear,
+        }
+    }
+
+    fn from_segment(segment: &Segment) -> Self {
+        Self {
+            duration: segment.duration,
+            steps: segment.steps,
+            travel: segment.displacement,
+            law: Law::from_profile(&segment.profile),
+        }
+    }
+
+    fn to_segment(&self) -> Result<Segment, CurveError> {
+        Ok(Segment {
             duration: self.duration,
             steps: self.steps,
             displacement: self.travel,
-        }
+            profile: self.law.to_profile()?,
+        })
     }
 
     fn is_valid(&self) -> bool {
