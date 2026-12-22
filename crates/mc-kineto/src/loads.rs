@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use mc_core::{ElementKind, Mechanism};
 use thiserror::Error;
 
+use crate::connector::{Between, Connector, ConnectorError, Curve};
+
 /// Point mass attached to a node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NodeMass {
@@ -48,6 +50,27 @@ pub enum ForceArg {
     Time,
     NodeX(u32),
     NodeY(u32),
+}
+
+impl ForceArg {
+    fn check(self, mech: &Mechanism) -> Result<(), LoadError> {
+        match self {
+            Self::Time => Ok(()),
+            Self::NodeX(n) | Self::NodeY(n) => match mech.node(n) {
+                Some(_) => Ok(()),
+                None => Err(LoadError::UnknownNode(n)),
+            },
+        }
+    }
+
+    /// Value at time `t` in configuration `q`; `None` for an unknown node.
+    pub(crate) fn value(self, mech: &Mechanism, t: f64, q: &[f64]) -> Option<f64> {
+        match self {
+            Self::Time => Some(t),
+            Self::NodeX(n) => mech.node(n).and_then(|(x, _)| q.get(x.0).copied()),
+            Self::NodeY(n) => mech.node(n).and_then(|(_, y)| q.get(y.0).copied()),
+        }
+    }
 }
 
 /// Tabulated force magnitude and direction.
@@ -117,6 +140,14 @@ pub struct NodalForce {
     pub table: ForceTable,
 }
 
+/// External torque on an angle, taken from a curve of `arg`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AngleTorque {
+    pub angle: u32,
+    pub arg: ForceArg,
+    pub curve: Curve,
+}
+
 /// All loads of a mechanism.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Loads {
@@ -124,13 +155,16 @@ pub struct Loads {
     pub element_inertias: Vec<ElementInertia>,
     pub gravity: Option<Gravity>,
     pub forces: Vec<NodalForce>,
+    pub torques: Vec<AngleTorque>,
+    /// Springs, dampers, friction and sensors.
+    pub connectors: Vec<Connector>,
 }
 
 impl Loads {
     /// Checks the loads against `mech`.
     ///
     /// Groups are checked in this order: node masses, element inertias,
-    /// gravity, forces. Within a group the first failing entry is reported.
+    /// gravity, forces, torques, connectors. Within a group the first failing entry is reported.
     pub fn validate(&self, mech: &Mechanism) -> Result<(), LoadError> {
         for m in &self.node_masses {
             if mech.node(m.node).is_none() {
@@ -181,14 +215,35 @@ impl Loads {
             if mech.node(f.node).is_none() {
                 return Err(LoadError::UnknownNode(f.node));
             }
-            match f.arg {
-                ForceArg::Time => {}
-                ForceArg::NodeX(n) | ForceArg::NodeY(n) => {
-                    if mech.node(n).is_none() {
+            f.arg.check(mech)?;
+        }
+
+        for t in &self.torques {
+            if mech.angle(t.angle).is_none() {
+                return Err(LoadError::UnknownAngle(t.angle));
+            }
+            t.arg.check(mech)?;
+        }
+
+        let mut numbers: HashSet<u32> = mech.elements.iter().map(|e| e.nr).collect();
+        for c in &self.connectors {
+            if !numbers.insert(c.nr) {
+                return Err(LoadError::DuplicateNumber(c.nr));
+            }
+            match c.between {
+                Between::Nodes(a, b) => {
+                    if let Some(n) = [a, b].into_iter().find(|&n| mech.node(n).is_none()) {
                         return Err(LoadError::UnknownNode(n));
                     }
                 }
+                Between::Angles(a, b) => {
+                    if let Some(n) = [a, b].into_iter().find(|&n| mech.angle(n).is_none()) {
+                        return Err(LoadError::UnknownAngle(n));
+                    }
+                }
             }
+            c.validate(mech)
+                .map_err(|why| LoadError::Connector { nr: c.nr, why })?;
         }
         Ok(())
     }
@@ -199,6 +254,8 @@ impl Loads {
             && self.element_inertias.is_empty()
             && self.gravity.is_none()
             && self.forces.is_empty()
+            && self.torques.is_empty()
+            && self.connectors.is_empty()
     }
 }
 
@@ -225,6 +282,12 @@ pub enum LoadError {
     EmptyForceTable,
     #[error("force table row {row} is not finite or its argument does not increase")]
     BadForceTableRow { row: usize },
+    #[error("load refers to unknown angle {0}")]
+    UnknownAngle(u32),
+    #[error("connector {0} has the number of another element")]
+    DuplicateNumber(u32),
+    #[error("connector {nr}: {why}")]
+    Connector { nr: u32, why: ConnectorError },
 }
 
 /// Accepts `value` only when it is finite and non-negative. `what` is called
@@ -312,6 +375,7 @@ mod tests {
                 arg: ForceArg::NodeY(2),
                 table: ForceTable::new(vec![[0.0, 1.0, 0.0]]).unwrap(),
             }],
+            ..Loads::default()
         }
     }
 

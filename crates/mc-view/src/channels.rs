@@ -1,7 +1,8 @@
 //! Time series that can be plotted: coordinates and their derivatives,
-//! driving forces and power.
+//! driving forces and power, lengths and forces of connectors.
 
 use mc_core::{CoordId, CoordLabel};
+use mc_kineto::ConnectorLaw;
 
 use crate::document::Document;
 
@@ -34,12 +35,19 @@ pub enum Channel {
     Driving(usize),
     /// Driving power of input `i`.
     Power(usize),
+    /// Length or rotation of connector `i`, or one of its derivatives.
+    Connector {
+        index: usize,
+        derivative: Derivative,
+    },
+    /// Force or torque of connector `i`, positive when it pulls.
+    ConnectorForce(usize),
 }
 
 impl Document {
     /// Channels in display order: free coordinates (each with value, rate and
-    /// acceleration), then driving force and power of every input when forces
-    /// are available. Fixed coordinates are constant and left out.
+    /// acceleration), then length and force of every connector, then driving
+    /// force and power of every input when forces are available. Fixed coordinates are constant and left out.
     pub fn channels(&self) -> Vec<Channel> {
         let coords = self
             .project
@@ -59,7 +67,15 @@ impl Document {
             None => 0,
         };
         let forces = (0..n_inputs).flat_map(|i| [Channel::Driving(i), Channel::Power(i)]);
-        coords.chain(forces).collect()
+        let connectors = self.project.loads.connectors.iter().enumerate();
+        let connectors = connectors.flat_map(|(index, c)| {
+            let acts = self.forces.is_some() && c.law != ConnectorLaw::Sensor;
+            Derivative::ALL
+                .map(|derivative| Channel::Connector { index, derivative })
+                .into_iter()
+                .chain(acts.then_some(Channel::ConnectorForce(index)))
+        });
+        coords.chain(connectors).chain(forces).collect()
     }
 
     /// Channel shown when a document opens: x of the highest-numbered node
@@ -97,7 +113,8 @@ impl Document {
 
     /// Short label: `x3`, `y2'` (velocity), `A1001''` (acceleration),
     /// `DRV3` and `PWR3` (driving force and power of the input on element 3,
-    /// as in the CLI output).
+    /// as in the CLI output), `E7` and `F7` (length or rotation, and force of
+    /// connector 7).
     pub fn label(&self, channel: Channel) -> String {
         let mech = &self.project.mechanism;
         match channel {
@@ -112,6 +129,10 @@ impl Document {
             }
             Channel::Driving(i) => format!("DRV{}", input_nr(self, i)),
             Channel::Power(i) => format!("PWR{}", input_nr(self, i)),
+            Channel::Connector { index, derivative } => {
+                format!("E{}{}", connector_nr(self, index), derivative.suffix())
+            }
+            Channel::ConnectorForce(i) => format!("F{}", connector_nr(self, i)),
         }
     }
 
@@ -141,6 +162,26 @@ impl Document {
                 .collect(),
             Channel::Driving(i) => self.force_samples(|f| f.driving.get(i).copied()),
             Channel::Power(i) => self.force_samples(|f| f.power.get(i).copied()),
+            Channel::ConnectorForce(i) => self.force_samples(|f| f.connectors.get(i).copied()),
+            Channel::Connector { index, derivative } => {
+                let Some(connector) = self.project.loads.connectors.get(index) else {
+                    return Vec::new();
+                };
+                self.trajectory
+                    .states
+                    .iter()
+                    .map_while(|s| {
+                        let mech = &self.project.mechanism;
+                        let m = connector.between.measure(mech, &s.q, &s.qd, &s.qdd)?;
+                        let v = match derivative {
+                            Derivative::Value => m.value,
+                            Derivative::Rate => m.rate,
+                            Derivative::Accel => m.accel,
+                        };
+                        Some([s.t, v])
+                    })
+                    .collect()
+            }
         }
     }
 
@@ -154,6 +195,11 @@ impl Document {
             .map_while(|f| Some([f.t, pick(f)?]))
             .collect()
     }
+}
+
+fn connector_nr(doc: &Document, i: usize) -> String {
+    let connector = doc.project.loads.connectors.get(i);
+    connector.map_or_else(|| format!("?{i}"), |c| c.nr.to_string())
 }
 
 fn input_nr(doc: &Document, i: usize) -> String {

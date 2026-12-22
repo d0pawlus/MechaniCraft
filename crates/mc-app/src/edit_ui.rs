@@ -3,14 +3,19 @@
 use std::hash::Hash;
 
 use eframe::egui::{self, CursorIcon, DragValue, PointerButton, Sense, Stroke};
-use mc_edit::{EditError, Gravity, LinkShape, MergeKey, Selection, Sketch, Snap, Status, Tool};
+use mc_edit::{
+    Between, DraftKind, EditError, Gravity, LinkShape, MergeKey, Selection, Sketch, Snap, Status,
+    Tool,
+};
 use mc_view::{Bounds, Camera};
 
 use crate::app::ViewerApp;
-use crate::canvas::{self, to_model, to_pos};
+use crate::canvas::{self, Symbol, to_model, to_pos};
 
 /// Distance at which the pointer hits nodes and links, in points.
 const HIT_RADIUS: f64 = 10.0;
+/// Circle around a joint with a rotary connector, in points.
+const ROTARY_RADIUS: f32 = 9.0;
 /// Smallest distance between grid lines, in points.
 const GRID_PIXELS: f64 = 18.0;
 /// Zoom per point of scrolling.
@@ -22,7 +27,7 @@ const EARTH_GRAVITY: Gravity = Gravity {
     angle: -std::f64::consts::FRAC_PI_2,
 };
 
-const TOOLS: [(Tool, &str, &str); 5] = [
+const TOOLS: [(Tool, &str, &str); 6] = [
     (
         Tool::Select,
         "Select",
@@ -37,6 +42,11 @@ const TOOLS: [(Tool, &str, &str); 5] = [
         Tool::Slider,
         "Slider",
         "Drag to draw a link of variable length. Ends join nodes they touch.",
+    ),
+    (
+        Tool::Spring,
+        "Spring",
+        "Drag between two nodes, or from a node to a fixed point. Damper, friction, gas spring and sensor are in its properties.",
     ),
     (
         Tool::Support,
@@ -92,6 +102,9 @@ impl ViewerApp {
         match self.canvas.selection(self.editor.sketch()) {
             Some(Selection::Node(nr)) => ui.push_id(("node", nr), |ui| self.node_panel(ui, nr)),
             Some(Selection::Link(nr)) => ui.push_id(("link", nr), |ui| self.link_panel(ui, nr)),
+            Some(Selection::Connector(nr)) => {
+                ui.push_id(("connector", nr), |ui| self.connector_panel(ui, nr))
+            }
             None => ui.push_id("project", |ui| self.project_panel(ui)),
         };
     }
@@ -115,8 +128,6 @@ impl ViewerApp {
         let Some(node) = self.editor.sketch().node(nr).copied() else {
             return;
         };
-        let forces = self.editor.sketch().forces.iter().filter(|f| f.node == nr);
-        let forces = forces.count();
         let speed = 1.0 / self.camera.map_or(1000.0, |c| c.scale);
         ui.strong(format!("Node {nr}"));
         if let Some(x) = number(ui, "x", node.x, speed, " m") {
@@ -134,11 +145,10 @@ impl ViewerApp {
         if let Some(mass) = number(ui, "Mass", node.mass, 0.01, " kg") {
             self.edit_value(("node mass", nr), |s| s.set_node_mass(nr, mass));
         }
-        if forces > 0 {
-            ui.weak(format!(
-                "{forces} force table(s), kept but not editable yet."
-            ));
-        }
+        ui.separator();
+        self.force_panel(ui, nr);
+        let connectors = self.editor.sketch().connectors_of_node(nr);
+        self.connector_list(ui, &connectors);
         self.delete_button(ui);
     }
 
@@ -184,6 +194,9 @@ impl ViewerApp {
         }
         ui.separator();
         self.drive_panel(ui, nr);
+        ui.separator();
+        self.torque_panel(ui, nr);
+        self.rotary_panel(ui, nr);
         self.delete_button(ui);
     }
 
@@ -224,7 +237,7 @@ impl ViewerApp {
         ui.weak("Select a node or a link to see its properties.");
     }
 
-    fn delete_button(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn delete_button(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         if ui.button("Delete").clicked() {
             self.delete_selected();
@@ -325,7 +338,7 @@ impl ViewerApp {
             ui.ctx().set_cursor_icon(match self.canvas.tool {
                 Tool::Select if self.panning => CursorIcon::Grabbing,
                 Tool::Select => CursorIcon::Default,
-                Tool::Beam | Tool::Slider => CursorIcon::Crosshair,
+                Tool::Beam | Tool::Slider | Tool::Spring => CursorIcon::Crosshair,
                 Tool::Support | Tool::Drive => CursorIcon::PointingHand,
             });
         }
@@ -355,17 +368,43 @@ impl ViewerApp {
             };
             painter.line_segment([a, b], Stroke::new(canvas::link_width(link.shape), color));
         }
+        for c in &sketch.connectors {
+            let color = if selected == Some(Selection::Connector(c.nr)) {
+                accent
+            } else {
+                faint
+            };
+            match (c.between, sketch.connector_ends(c.nr)) {
+                (_, Some([a, b])) => {
+                    canvas::paint_connector(painter, pos(a), pos(b), (&c.law).into(), color);
+                }
+                (Between::Angles(angles), None) => {
+                    if let Some(p) = joint_of(sketch, angles) {
+                        painter.circle_stroke(pos(p), ROTARY_RADIUS, Stroke::new(2.0, color));
+                    }
+                }
+                _ => {}
+            }
+        }
         for input in &sketch.inputs {
             let positive = input.motion.iter().map(|s| s.travel).sum::<f64>() >= 0.0;
             if let Some([a, b]) = sketch.link_ends(input.element) {
                 canvas::paint_length_drive(painter, pos(a), pos(b), positive, accent);
-            } else if let Some(p) = joint_of(sketch, input.element) {
+                continue;
+            }
+            let coupling = sketch.couplings.iter().find(|c| c.nr == input.element);
+            if let Some(p) = coupling.and_then(|c| joint_of(sketch, c.angles)) {
                 canvas::paint_rotary_drive(painter, pos(p), positive, accent);
             }
         }
-        if let Some((shape, [a, b])) = self.canvas.draft(sketch) {
-            let stroke = Stroke::new(canvas::link_width(shape), accent.gamma_multiply(0.6));
-            painter.line_segment([pos(a), pos(b)], stroke);
+        if let Some((kind, [a, b])) = self.canvas.draft(sketch) {
+            let (a, b, color) = (pos(a), pos(b), accent.gamma_multiply(0.6));
+            match kind {
+                DraftKind::Link(shape) => {
+                    painter.line_segment([a, b], Stroke::new(canvas::link_width(shape), color));
+                }
+                DraftKind::Spring => canvas::paint_connector(painter, a, b, Symbol::Spring, color),
+            }
         }
         for node in &sketch.nodes {
             let c = pos(node.pos());
@@ -380,11 +419,10 @@ impl ViewerApp {
     }
 }
 
-/// Position of the node at which coupling `nr` acts.
-fn joint_of(sketch: &Sketch, nr: u32) -> Option<[f64; 2]> {
-    let coupling = sketch.couplings.iter().find(|c| c.nr == nr)?;
+/// Position of the node at which two angles meet.
+fn joint_of(sketch: &Sketch, angles: [u32; 2]) -> Option<[f64; 2]> {
     sketch.links.iter().find_map(|l| {
-        let end = l.angles.iter().position(|a| coupling.angles.contains(a))?;
+        let end = l.angles.iter().position(|a| angles.contains(a))?;
         sketch.node(l.nodes[end]).map(|n| n.pos())
     })
 }

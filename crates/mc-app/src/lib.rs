@@ -8,7 +8,9 @@ mod app;
 mod canvas;
 mod edit_ui;
 mod files;
+mod load_ui;
 mod motion_ui;
+mod table_ui;
 mod view_ui;
 #[cfg(target_arch = "wasm32")]
 mod web;

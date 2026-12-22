@@ -5,9 +5,9 @@ use std::f64::consts::{PI, TAU};
 use approx::assert_abs_diff_eq;
 use mc_core::analyze;
 use mc_edit::{
-    Canvas, Coupling, DriveKind, EditError, Editor, End, Force, ForceBy, FormatError, Gravity, Law,
-    LinkShape, MAX_PARTS, MAX_STEPS, Selection, Sketch, Snap, Status, Step, Tool, from_json,
-    to_json,
+    Between, Canvas, ConnectorLaw, Coupling, DriveKind, EditError, Editor, End, Force, ForceBy,
+    FormatError, Gravity, Law, LinkShape, MAX_PARTS, MAX_STEPS, Selection, Sketch, Snap, Status,
+    Step, Tool, from_json, to_json,
 };
 use mc_samfile::import_project;
 
@@ -51,7 +51,10 @@ fn assert_consistent(s: &Sketch) {
     s.compile().expect("compiles");
     for a in &s.angles {
         let used = s.links.iter().any(|l| l.angles.contains(&a.nr))
-            || s.couplings.iter().any(|c| c.angles.contains(&a.nr));
+            || s.couplings.iter().any(|c| c.angles.contains(&a.nr))
+            || s.connectors
+                .iter()
+                .any(|c| matches!(c.between, Between::Angles(n) if n.contains(&a.nr)));
         assert!(used, "angle {} is left over", a.nr);
     }
 }
@@ -719,4 +722,132 @@ fn version_1_files_stay_readable() {
     let s = from_json(text.as_bytes()).unwrap();
     assert_eq!(s.inputs[0].motion, [Step::linear(1.0, 12, 3.5)]);
     assert_eq!(s.status(), Status::Ready);
+}
+
+// --- springs, dampers and torques ------------------------------------------
+
+/// Driven four-bar with a spring from node 3 to the ground, a rotary spring
+/// between links 1 and 2, one between link 3 and the ground, and a torque.
+fn sprung_four_bar() -> (Sketch, [u32; 3]) {
+    let mut s = driven_four_bar();
+    let spring = s
+        .add_connector(End::Node(3), End::Point([0.6, 0.3]))
+        .unwrap();
+    let joint = s.add_rotary_connector(1, Some(2)).unwrap();
+    let ground = s.add_rotary_connector(3, None).unwrap();
+    s.add_torque(3).unwrap();
+    s.add_force(3).unwrap();
+    assert_consistent(&s);
+    (s, [spring, joint, ground])
+}
+
+#[test]
+fn new_springs_are_relaxed_and_do_not_change_the_motion() {
+    let (s, [spring, ..]) = sprung_four_bar();
+    assert_eq!(s.status(), Status::Ready);
+    let end = s.node(5).unwrap();
+    assert!(end.fix_x && end.fix_y, "an end in empty space is grounded");
+    assert_abs_diff_eq!(
+        s.connector_length(spring),
+        0.25_f64.hypot(0.05),
+        epsilon = 1e-12
+    );
+
+    let project = s.compile().unwrap();
+    let traj = analyze(&project.mechanism).unwrap();
+    let forces = mc_kineto::kinetostatics(&project.mechanism, &project.loads, &traj).unwrap();
+    for f in &forces.states[0].connectors {
+        assert_abs_diff_eq!(*f, 0.0, epsilon = 1e-9);
+    }
+    assert!(forces.states[30].connectors.iter().all(|f| f.abs() > 1e-3));
+}
+
+#[test]
+fn every_law_suits_every_connector_it_is_offered_for() {
+    let (s, nrs) = sprung_four_bar();
+    for nr in nrs {
+        for index in 0..6 {
+            let mut s = s.clone();
+            let law = s.default_law(nr, index);
+            s.edit_connector(nr, |c| c.law = law.clone()).unwrap();
+            // A gas spring acts between nodes only.
+            let gas = matches!(law, ConnectorLaw::GasSpring { .. });
+            assert_eq!(s.compile().is_ok(), !gas || nr == nrs[0], "{law:?}");
+            if s.compile().is_ok() {
+                assert_eq!(from_json(to_json(&s).as_bytes()).unwrap(), s);
+                assert_eq!(Sketch::from_project(&s.compile().unwrap()), s);
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_things_takes_their_springs_and_torques_along() {
+    let (s, [spring, joint, ground]) = sprung_four_bar();
+    let left = |s: &Sketch| s.connectors.iter().map(|c| c.nr).collect::<Vec<_>>();
+
+    let mut a = s.clone();
+    a.delete_link(1).unwrap();
+    assert_consistent(&a);
+    assert_eq!(left(&a), [spring, ground]);
+
+    let mut b = s.clone();
+    b.delete_node(3).unwrap();
+    assert_consistent(&b);
+    assert_eq!(left(&b), [0; 0]);
+    assert!(b.torques.is_empty() && b.forces.is_empty());
+
+    let mut c = s.clone();
+    for nr in [spring, joint, ground] {
+        c.delete_connector(nr).unwrap();
+        assert_consistent(&c);
+    }
+    assert!(c.node(5).is_some(), "the ground point stays");
+    assert_eq!(
+        c.delete_connector(spring),
+        Err(EditError::UnknownConnector(spring))
+    );
+}
+
+#[test]
+fn rotary_springs_need_a_joint_or_a_fixed_end() {
+    let mut s = four_bar();
+    assert_eq!(
+        s.add_rotary_connector(2, None),
+        Err(EditError::NoFixedEnd(2))
+    );
+    assert_eq!(
+        s.add_rotary_connector(1, Some(3)),
+        Err(EditError::NotAdjacent(1, 3))
+    );
+}
+
+#[test]
+fn spring_is_drawn_selected_and_deleted_with_the_pointer() {
+    let mut e = Editor::new(driven_four_bar()).unwrap();
+    let mut c = with_tool(Tool::Spring);
+    draw(&mut c, &mut e, [0.35, 0.25], [0.6, 0.3]);
+    let nr = e.sketch().connectors[0].nr;
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Connector(nr)));
+
+    c.select(None);
+    c.tool = Tool::Select;
+    c.click(&mut e, [0.475, 0.275], SNAP).unwrap();
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Connector(nr)));
+    c.delete_selected(&mut e).unwrap();
+    assert!(e.sketch().connectors.is_empty());
+}
+
+#[test]
+fn bad_tables_are_rejected_with_their_owner() {
+    let (mut s, [spring, ..]) = sprung_four_bar();
+    let good = s.clone();
+    s.edit_connector(spring, |c| {
+        c.law = ConnectorLaw::SpringCurve(vec![[1.0, 0.0], [0.5, 1.0]]);
+    })
+    .unwrap();
+    assert!(matches!(s.compile(), Err(EditError::BadSpringCurve { nr, .. }) if nr == spring));
+    let mut s = good;
+    s.torques[0].rows.clear();
+    assert!(matches!(s.compile(), Err(EditError::BadTorque(_))));
 }

@@ -5,8 +5,9 @@ use egui_plot::{Line, Plot};
 use mc_edit::{Drive, DriveKind, Law, MAX_STEPS, Step};
 
 use crate::app::{Command, ViewerApp};
-use crate::edit_ui::{decimal, number};
+use crate::edit_ui::number;
 use crate::files::Wanted;
+use crate::table_ui::{Column, table};
 
 /// Height of the preview in points.
 const PREVIEW_HEIGHT: f32 = 90.0;
@@ -211,79 +212,18 @@ fn fields(ui: &mut egui::Ui, kind: DriveKind, mut step: Step) -> Option<Step> {
         changed = true;
     }
     if let Law::Spline(points) = &mut step.law {
-        changed |= spline_points(ui, points);
+        let columns = [
+            Column::new("Time", 0.01),
+            Column::new("Part of travel", 0.01),
+        ];
+        changed |= table(ui, "spline", points, columns, 2);
     }
     changed.then_some(step)
-}
-
-/// Table of spline points; returns whether it changed.
-fn spline_points(ui: &mut egui::Ui, points: &mut Vec<[f64; 2]>) -> bool {
-    let mut changed = false;
-    let mut remove = None;
-    ui.weak("Points: time and part of the travel");
-    egui::Grid::new("spline").num_columns(3).show(ui, |ui| {
-        for i in 0..points.len() {
-            for axis in 0..2 {
-                let old = points[i][axis];
-                let mut new = old;
-                // Times stay in order.
-                let range = if axis == 0 {
-                    let before = i.checked_sub(1).map_or(f64::MIN, |k| points[k][0]);
-                    let after = points.get(i + 1).map_or(f64::MAX, |p| p[0]);
-                    before..=after
-                } else {
-                    f64::MIN..=f64::MAX
-                };
-                ui.add(
-                    egui::DragValue::new(&mut new)
-                        .speed(0.01)
-                        .range(range)
-                        .update_while_editing(false)
-                        .custom_formatter(|v, _| decimal(v)),
-                );
-                if decimal(new) != decimal(old) {
-                    points[i][axis] = new;
-                    changed = true;
-                }
-            }
-            if points.len() > 2 && ui.small_button("−").on_hover_text("Remove point").clicked() {
-                remove = Some(i);
-            }
-            ui.end_row();
-        }
-    });
-    if let Some(i) = remove {
-        points.remove(i);
-        changed = true;
-    }
-    if ui.small_button("Add point").clicked() {
-        add_point(points);
-        changed = true;
-    }
-    changed
-}
-
-/// Splits the longest interval in the middle.
-fn add_point(points: &mut Vec<[f64; 2]>) {
-    let length = |i: &usize| points[i + 1][0] - points[*i][0];
-    let widest = (0..points.len().saturating_sub(1)).max_by(|a, b| length(a).total_cmp(&length(b)));
-    if let Some(i) = widest {
-        let (p, q) = (points[i], points[i + 1]);
-        points.insert(i + 1, [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn new_points_split_the_longest_interval() {
-        let mut points = vec![[0.0, 0.0], [0.4, 1.0], [1.0, 0.0]];
-        add_point(&mut points);
-        assert_eq!(points[2], [0.7, 0.5]);
-        assert_eq!(points.len(), 4);
-    }
 
     #[test]
     fn every_law_can_be_chosen_and_recognised() {

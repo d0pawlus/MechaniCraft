@@ -215,6 +215,7 @@ fn full_loads() -> Loads {
             arg: ForceArg::Time,
             table: ForceTable::new(vec![[0.0, 10.0, 0.0], [1.0, 10.0, 0.0]]).unwrap(),
         }],
+        ..Loads::default()
     }
 }
 

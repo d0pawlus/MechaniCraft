@@ -5,9 +5,8 @@ use std::f64::consts::{PI, TAU};
 
 use mc_motion::{MotionFile, parse_motion_file};
 
-use crate::sketch::{
-    Angle, Coupling, EditError, ForceBy, Input, Law, Link, LinkShape, Node, Sketch, Step,
-};
+use crate::connector::Between;
+use crate::sketch::{Angle, Coupling, EditError, Input, Law, Link, LinkShape, Node, Sketch, Step};
 
 /// Angle numbers start here, above the usual node numbers (as in SAM).
 const FIRST_ANGLE: u32 = 1001;
@@ -130,8 +129,8 @@ impl Sketch {
                 (drive, DEFAULT_STROKE * length)
             }
             LinkShape::Beam => {
-                let end = (0..2)
-                    .find(|&i| self.node(link.nodes[i]).is_some_and(|n| n.fix_x && n.fix_y))
+                let end = self
+                    .fixed_end(&link)
                     .ok_or(EditError::DriveNeedsGround(nr))?;
                 let ground = self.add_angle(0.0, true);
                 let element = self.free_element_nr();
@@ -313,7 +312,7 @@ impl Sketch {
             return Ok(());
         }
         if welded {
-            let (i, j) = common_node(&la, &lb).ok_or(EditError::NotAdjacent(a, b))?;
+            let [i, j] = la.meets(&lb).ok_or(EditError::NotAdjacent(a, b))?;
             let nr = self.free_element_nr();
             self.couplings.push(Coupling {
                 nr,
@@ -373,15 +372,26 @@ impl Sketch {
             .collect();
         self.couplings
             .retain(|c| !c.angles.iter().any(|a| dead.contains(a)));
-        for node in link.nodes {
+        self.torques.retain(|t| !dead.contains(&t.angle));
+        self.connectors.retain(|c| match c.between {
+            Between::Angles(angles) => !angles.iter().any(|a| dead.contains(a)),
+            Between::Nodes(_) => true,
+        });
+        self.remove_loose(&link.nodes);
+        self.prune();
+        Ok(())
+    }
+
+    /// Removes those of `nodes` that no link holds and that are not supported
+    /// in x and y, with their loads and connectors.
+    pub(crate) fn remove_loose(&mut self, nodes: &[u32]) {
+        for &node in nodes {
             let linked = self.links.iter().any(|l| l.nodes.contains(&node));
             let pinned = self.node(node).is_some_and(|n| n.fix_x && n.fix_y);
             if !linked && !pinned {
                 self.remove_node(node);
             }
         }
-        self.prune();
-        Ok(())
     }
 
     /// Deletes a node, its links, and the forces on it or depending on it.
@@ -391,22 +401,23 @@ impl Sketch {
             self.delete_link(link.nr)?;
         }
         self.remove_node(nr);
+        self.prune();
         Ok(())
     }
 
     fn remove_node(&mut self, nr: u32) {
         self.nodes.retain(|n| n.nr != nr);
-        self.forces.retain(|f| {
-            let by = match f.by {
-                ForceBy::Time => None,
-                ForceBy::NodeX(n) | ForceBy::NodeY(n) => Some(n),
-            };
-            f.node != nr && by != Some(nr)
+        self.forces
+            .retain(|f| f.node != nr && f.by.node() != Some(nr));
+        self.torques.retain(|t| t.by.node() != Some(nr));
+        self.connectors.retain(|c| match c.between {
+            Between::Nodes(nodes) => !nodes.contains(&nr),
+            Between::Angles(_) => true,
         });
     }
 
     /// Drops motions of missing elements and angles nothing refers to.
-    fn prune(&mut self) {
+    pub(crate) fn prune(&mut self) {
         let elements: HashSet<u32> = self.element_nrs().collect();
         self.inputs.retain(|i| elements.contains(&i.element));
         let used: HashSet<u32> = self
@@ -414,6 +425,15 @@ impl Sketch {
             .iter()
             .flat_map(|l| l.angles)
             .chain(self.couplings.iter().flat_map(|c| c.angles))
+            .chain(
+                self.connectors
+                    .iter()
+                    .filter_map(|c| match c.between {
+                        Between::Angles(angles) => Some(angles),
+                        Between::Nodes(_) => None,
+                    })
+                    .flatten(),
+            )
             .collect();
         self.angles.retain(|a| used.contains(&a.nr));
     }
@@ -440,7 +460,7 @@ impl Sketch {
             .ok_or(EditError::UnknownNode(nr))
     }
 
-    fn end_node(&mut self, end: End) -> Result<u32, EditError> {
+    pub(crate) fn end_node(&mut self, end: End) -> Result<u32, EditError> {
         match end {
             End::Node(nr) => self
                 .node(nr)
@@ -461,7 +481,7 @@ impl Sketch {
         }
     }
 
-    fn add_angle(&mut self, value: f64, fixed: bool) -> u32 {
+    pub(crate) fn add_angle(&mut self, value: f64, fixed: bool) -> u32 {
         let nr = first_free(FIRST_ANGLE, self.angles.iter().map(|a| a.nr));
         self.angles.push(Angle { nr, value, fixed });
         nr
@@ -469,10 +489,20 @@ impl Sketch {
 
     fn element_nrs(&self) -> impl Iterator<Item = u32> + '_ {
         let couplings = self.couplings.iter().map(|c| c.nr);
-        self.links.iter().map(|l| l.nr).chain(couplings)
+        let connectors = self.connectors.iter().map(|c| c.nr);
+        self.links
+            .iter()
+            .map(|l| l.nr)
+            .chain(couplings)
+            .chain(connectors)
     }
 
-    fn free_element_nr(&self) -> u32 {
+    /// Index of an end of `link` that is supported in x and y.
+    pub(crate) fn fixed_end(&self, link: &Link) -> Option<usize> {
+        (0..2).find(|&i| self.node(link.nodes[i]).is_some_and(|n| n.fix_x && n.fix_y))
+    }
+
+    pub(crate) fn free_element_nr(&self) -> u32 {
         first_free(1, self.element_nrs())
     }
 
@@ -498,13 +528,6 @@ fn own_angles(links: &[Link], link: &Link) -> Vec<u32> {
         .collect();
     own.dedup();
     own
-}
-
-/// End indices at which two links meet.
-fn common_node(a: &Link, b: &Link) -> Option<(usize, usize)> {
-    (0..2)
-        .flat_map(|i| (0..2).map(move |j| (i, j)))
-        .find(|&(i, j)| a.nodes[i] == b.nodes[j])
 }
 
 /// Smallest number from `start` up that is not taken.
