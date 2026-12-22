@@ -155,6 +155,51 @@ fn rotation_mode(mech: &Mechanism, a: CoordId, b: CoordId, x: &[f64]) -> ModeEva
     }
 }
 
+/// Modes of a slider: its length, the distance of `q` from the guide through
+/// `p`, and the turn of its ends against each other.
+///
+/// The guide turns with the angle `a`. The line between the nodes has no
+/// direction where the block passes the node of the guide; the length just
+/// becomes negative there.
+fn slider_modes(
+    mech: &Mechanism,
+    p: [CoordId; 2],
+    q: [CoordId; 2],
+    [a, b]: [CoordId; 2],
+    x: &[f64],
+    xd: &[f64],
+) -> Vec<ModeEval> {
+    let span = Span::new(mech, p, q, x, xd);
+    let direction = span.alpha0 + x[a.0] - mech.coords[a.0].value0;
+    let (sin, cos) = direction.sin_cos();
+    let along = |d: [f64; 2]| cos * d[0] + sin * d[1];
+    let across = |d: [f64; 2]| cos * d[1] - sin * d[0];
+    let spin = xd[a.0];
+    let row = |[gx, gy]: [f64; 2], turn: f64| {
+        let mut grad = Vec::with_capacity(5);
+        add_grad(&mut grad, q[0], gx);
+        add_grad(&mut grad, q[1], gy);
+        add_grad(&mut grad, p[0], -gx);
+        add_grad(&mut grad, p[1], -gy);
+        add_grad(&mut grad, a, turn);
+        grad
+    };
+    let (d, dd) = (span.d, span.dd);
+    vec![
+        ModeEval {
+            value: along(d) - span.len0,
+            grad: row([cos, sin], across(d)),
+            conv: 2.0 * spin * across(dd) - spin * spin * along(d),
+        },
+        ModeEval {
+            value: across(d),
+            grad: row([-sin, cos], -along(d)),
+            conv: -2.0 * spin * along(dd) - spin * spin * across(d),
+        },
+        rotation_mode(mech, a, b, x),
+    ]
+}
+
 /// Modes of a pair of wheels. The first makes `line` follow the direction of
 /// the line of centres: unlike `atan2` it does not jump after half a turn, so
 /// a planet can circle its sun any number of times. The second is rolling
@@ -269,15 +314,16 @@ fn track_modes(
 
 /// Evaluates all deformation modes of `el` at position `q` and velocity `qd`.
 ///
-/// Beams and sliders return three modes (length, bending at node 1, bending
-/// at node 2); hinges, rotational motors and racks return one, gears
+/// Beams return three modes (length, bending at node 1, bending at node 2),
+/// sliders three (length, distance from the guide, twist); hinges, rotational motors and racks return one, gears
 /// two (line of centres, rolling) and tracks two (x, y). `q` and `qd` are
 /// indexed by [`CoordId`] and must satisfy `q.len() == qd.len() ==
 /// mech.coords.len()`; [`crate::analyze`] validates the model but this
 /// function does not check lengths.
 pub fn element_modes(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> Vec<ModeEval> {
     match &el.kind {
-        ElementKind::Beam { p, q: qn, a, b } | ElementKind::Slider { p, q: qn, a, b } => {
+        ElementKind::Slider { p, q: qn, a, b } => slider_modes(mech, *p, *qn, [*a, *b], q, qd),
+        ElementKind::Beam { p, q: qn, a, b } => {
             let span = Span::new(mech, *p, *qn, q, qd);
             vec![
                 length_mode(&span, *p, *qn),
@@ -319,14 +365,15 @@ pub fn element_modes(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> V
     }
 }
 
-/// Absolute angle of the line through the nodes of a beam or slider.
+/// Absolute angle of the line through the nodes of a beam.
 ///
 /// `value = atan2(d)` (not wrapped relative to the initial angle), `grad` is
 /// the gradient of the angle over the four node coordinates and `conv` is
-/// `qd^T (d2 alpha / dq2) qd`. Returns `None` for other elements.
+/// `qd^T (d2 alpha / dq2) qd`. Returns `None` for other elements; a slider has
+/// the direction of its angle, also at zero length.
 pub fn line_angle(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> Option<ModeEval> {
     match &el.kind {
-        ElementKind::Beam { p, q: qn, .. } | ElementKind::Slider { p, q: qn, .. } => {
+        ElementKind::Beam { p, q: qn, .. } => {
             let span = Span::new(mech, *p, *qn, q, qd);
             let mut grad = Vec::with_capacity(4);
             span.grad_alpha(*p, *qn, 1.0, &mut grad);
@@ -580,7 +627,7 @@ mod tests {
             for el in &mech.elements {
                 let la = line_angle(&mech, el, &q, &qd);
                 match &el.kind {
-                    ElementKind::Beam { p, q: qn, .. } | ElementKind::Slider { p, q: qn, .. } => {
+                    ElementKind::Beam { p, q: qn, .. } => {
                         let la = la.unwrap();
                         let bend = &element_modes(&mech, el, &q, &qd)[1];
                         let d = [q[qn[0].0] - q[p[0].0], q[qn[1].0] - q[p[1].0]];

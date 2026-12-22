@@ -4,7 +4,6 @@
 
 Odłożone uwagi z review fazy 2 (kinetostatyka). Poprawki wykonane w trakcie fazy 2 i potwierdzone przez review nie są tu wymienione. Podobne uwagi z różnych przeglądów zostały połączone w jeden punkt.
 
-- `crates/mc-kineto/src/forces.rs` (105-114) oraz `crates/mc-core/src/modes.rs` (180): bezwładność obrotowa J suwaka liczona jest z `line_angle = atan2(q-p)`. Długość suwaka jest w trybie Free, więc węzeł suwaka może przejść przez N2 (L=0). Wtedy gradient i człon konwekcyjny są nieskończone, a kinetostatyka zgłasza `Singular` dla fizycznie regularnej konfiguracji. Do obrotu suwaka użyć jego współrzędnej kąta (A1) albo odrzucać J suwaka, dopóki problem nie zostanie rozwiązany.
 - `crates/mc-kineto/src/solve.rs` (28-48): brak komentarzy dokumentacyjnych przy `ForceState::t` oraz przy polach `ForceTrajectory` (`stresses`, `states`, `failure`).
 - `crates/mc-kineto/src/solve.rs`: `ForceTrajectory::stress` przeszukuje `stresses` liniowo przy każdym wywołaniu. Przy pętlach po wielu krokach i modach warto dodać indeks.
 - `crates/mc-kineto/tests/analytic.rs`: brak testów ścieżki `KinetoError::Singular` (zachowane stany przed krokiem awarii, `failure = Some(Singular { step, .. })`), `KinetoError::Setup` oraz `StateLength` dla `q` i `qd` (pokryte jest tylko `qdd`).
@@ -36,15 +35,12 @@ Odłożone uwagi z review fazy 2 (kinetostatyka). Poprawki wykonane w trakcie fa
 Uwagi z review podglądu, odłożone.
 
 - `crates/mc-app/src/view_ui.rs`, `plot`, i `canvas::paint`: próbki kanału i tor węzła są liczone i alokowane w każdej klatce. Zapamiętać je dla pary (dokument, kanał lub węzeł). Bounds są już liczone raz przy wczytaniu.
-- Lista kanałów w rozwijanym menu jest długa (każda współrzędna razy trzy pochodne). Pogrupować (węzły, kąty, siły) albo dodać filtr.
 - Kryterium fazy (`SLCR.SAM` z animacją i wykresem x(t)) trzeba sprawdzić na Windows z przykładami SAM. Droga `trunk serve` nie była uruchamiana.
 
 ## Faza 4
 
 Świadomie poza zakresem edytora albo odłożone.
 
-- Scalanie dwóch istniejących węzłów (upuszczenie węzła na węzeł).
-- Zmiana długości i kąta członu przez wpisanie wartości. Dziś są tylko do odczytu, zmienia je przesunięcie węzła.
 - Zamykanie okna z niezapisanymi zmianami (`CancelClose`) nie ma testu automatycznego;
   sprawdzone ręcznie na macOS (czerwony przycisk i Cmd+Q).
 - macOS: domyślne menu winit jest wyłączone, bo jego „Quit” omija pytanie o zapis. Nie ma więc
@@ -55,8 +51,6 @@ Uwagi z review podglądu, odłożone.
 
 - Import z `.SAM`: `CSINQ`, `CMOTIONFILE` i nowe elementy. Nazwy kluczy trzeba ustalić na przykładach SAM (Windows).
 - Tarcie zależne od siły nacisku: siła przegubu zależy wtedy od niewiadomych, więc potrzebna jest iteracja.
-- Moment bezwładności kół zębatych i pasowych. Dziś masę mają tylko węzły i człony.
-- Napęd wprost na kole bez członu (koło „on its own”). Dziś trzeba dorysować korbę.
 - Tory zamknięte (rowek krzywki): splajn okresowy i parametr liczony modulo długość.
 
 ## Faza 6

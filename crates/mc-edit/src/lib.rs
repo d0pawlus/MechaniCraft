@@ -11,6 +11,7 @@ mod editor;
 mod format;
 mod gear;
 mod lines;
+mod merge;
 mod ops;
 mod sketch;
 mod study;

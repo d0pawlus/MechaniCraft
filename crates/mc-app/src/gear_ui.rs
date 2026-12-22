@@ -62,6 +62,22 @@ impl ViewerApp {
                 ui.label(format!("Radius at node {}: {} m", wheel.node, decimal(*r)));
             }
             self.shaft_choice(ui, nr, i, wheel.node);
+            let label = format!("Inertia at node {}", wheel.node);
+            if let Some(j) = number(ui, label, gear.inertia[i], 0.001, " kg·m²") {
+                self.edit_value(("wheel inertia", nr), |s| {
+                    s.edit_gear(nr, |g| g.inertia[i] = j)
+                });
+            }
+            let sketch = self.editor.sketch();
+            // Wheels of a link are driven with the link.
+            if matches!(sketch.shaft(nr, i), Some(Shaft::Free | Shaft::Gear(_))) {
+                let drive = sketch.drive_of_wheel(nr, i);
+                let text = format!("Add drive at node {}", wheel.node);
+                ui.push_id(i, |ui| {
+                    self.drive_panel(ui, drive, &text, |s| s.add_wheel_drive(nr, i));
+                });
+            }
+            ui.separator();
         }
         ui.weak("Links or supports have to keep the distance of the centres.");
         self.delete_button(ui);

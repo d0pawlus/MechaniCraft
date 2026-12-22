@@ -1,8 +1,10 @@
 //! Gears, belts and racks of a [`Sketch`].
 
 use mc_core::{CoordId, Element, ElementKind, Mechanism, MechanismBuilder};
+use mc_kineto::AngleInertia;
 use serde::{Deserialize, Serialize};
 
+use crate::ops::{Drive, DriveKind};
 use crate::sketch::{EditError, Sketch, number};
 
 const DEFAULT_TEETH: [f64; 2] = [20.0, 20.0];
@@ -44,6 +46,13 @@ pub struct Gear {
     pub nr: u32,
     pub wheel: Wheel,
     pub mesh: Mesh,
+    /// Moments of inertia of its wheels about their centres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inertia: [f64; 2],
+}
+
+fn is_zero(inertia: &[f64; 2]) -> bool {
+    *inertia == [0.0; 2]
 }
 
 /// What a wheel turns with.
@@ -195,6 +204,7 @@ impl Sketch {
             nr: e.nr,
             wheel,
             mesh,
+            inertia: [0.0; 2],
         })
     }
 
@@ -217,6 +227,7 @@ impl Sketch {
                 teeth: DEFAULT_TEETH,
                 internal: false,
             },
+            inertia: [0.0; 2],
         });
         Ok(nr)
     }
@@ -232,6 +243,7 @@ impl Sketch {
             nr,
             wheel: Wheel { node, angle },
             mesh: Mesh::Rack { link },
+            inertia: [0.0; 2],
         });
         Ok(nr)
     }
@@ -283,15 +295,78 @@ impl Sketch {
     /// Makes wheel `index` of gear `nr` turn with `shaft`.
     pub fn set_shaft(&mut self, nr: u32, index: usize, shaft: Shaft) -> Result<(), EditError> {
         let unknown = EditError::UnknownGear(nr);
-        let node = self
-            .gear(nr)
-            .and_then(|g| g.wheels().get(index).map(|w| w.node))
-            .ok_or(unknown.clone())?;
+        let Wheel { node, angle: old } = self.wheel(nr, index)?;
         let angle = self.shaft_angle(node, shaft)?;
         let gear = self.gears.iter_mut().find(|g| g.nr == nr);
         gear.and_then(|g| g.wheel_mut(index)).ok_or(unknown)?.angle = angle;
+        self.release_angle(old);
         self.prune();
         Ok(())
+    }
+
+    fn wheel(&self, nr: u32, index: usize) -> Result<Wheel, EditError> {
+        self.gear(nr)
+            .and_then(|g| g.wheels().get(index).copied())
+            .ok_or(EditError::UnknownGear(nr))
+    }
+
+    /// Drops the motor of an angle that no link or wheel turns with any more.
+    fn release_angle(&mut self, angle: u32) {
+        let on_link = self.links.iter().any(|l| l.angles.contains(&angle));
+        let mut wheels = self.gears.iter().flat_map(|g| g.wheels());
+        if !on_link && !wheels.any(|w| w.angle == angle) {
+            self.couplings.retain(|c| !c.angles.contains(&angle));
+        }
+    }
+
+    /// The drive that turns wheel `index` of gear `nr`.
+    pub fn drive_of_wheel(&self, nr: u32, index: usize) -> Option<Drive> {
+        let angle = self.wheel(nr, index).ok()?.angle;
+        let motors = self.couplings.iter().filter(|c| c.angles.contains(&angle));
+        let mut driven = motors.filter(|c| self.inputs.iter().any(|i| i.element == c.nr));
+        driven.next().map(|c| Drive {
+            element: c.nr,
+            kind: DriveKind::Rotation,
+        })
+    }
+
+    /// Drives wheel `index` of gear `nr` against the ground.
+    pub fn add_wheel_drive(&mut self, nr: u32, index: usize) -> Result<Drive, EditError> {
+        let Wheel { node, angle } = self.wheel(nr, index)?;
+        if self.drive_of_wheel(nr, index).is_some() {
+            return Err(EditError::WheelDriven(node));
+        }
+        if !self.node(node).is_some_and(|n| n.fix_x && n.fix_y) {
+            return Err(EditError::WheelNeedsGround(node));
+        }
+        Ok(self.drive_angle(angle))
+    }
+
+    pub(crate) fn wheel_inertias(&self) -> Vec<AngleInertia> {
+        let wheels = self.gears.iter().flat_map(|g| {
+            let wheels = g.wheels().into_iter().zip(g.inertia);
+            wheels.map(|(w, inertia)| AngleInertia {
+                angle: w.angle,
+                inertia,
+            })
+        });
+        wheels.filter(|i| i.inertia != 0.0).collect()
+    }
+
+    /// Gives an inertia to a wheel that turns with `angle`: the first one
+    /// without inertia, if there is any.
+    pub(crate) fn add_wheel_inertia(&mut self, angle: u32, inertia: f64) {
+        let wheels = |g: &Gear| g.wheels().into_iter().enumerate();
+        let slots = self.gears.iter().enumerate();
+        let slots: Vec<(usize, usize)> = slots
+            .flat_map(|(i, g)| wheels(g).map(move |(k, w)| (i, k, w.angle)))
+            .filter(|&(.., a)| a == angle)
+            .map(|(i, k, _)| (i, k))
+            .collect();
+        let empty = |&&(i, k): &&(usize, usize)| self.gears[i].inertia[k] == 0.0;
+        if let Some(&(i, k)) = slots.iter().find(empty).or(slots.first()) {
+            self.gears[i].inertia[k] += inertia;
+        }
     }
 
     fn shaft_angle(&mut self, node: u32, shaft: Shaft) -> Result<u32, EditError> {
@@ -347,8 +422,11 @@ impl Sketch {
     }
 
     pub fn delete_gear(&mut self, nr: u32) -> Result<(), EditError> {
-        self.gear(nr).ok_or(EditError::UnknownGear(nr))?;
+        let gear = *self.gear(nr).ok_or(EditError::UnknownGear(nr))?;
         self.gears.retain(|g| g.nr != nr);
+        for wheel in gear.wheels() {
+            self.release_angle(wheel.angle);
+        }
         self.prune();
         Ok(())
     }

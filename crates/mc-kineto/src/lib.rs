@@ -15,6 +15,6 @@ pub use solve::{ForceState, ForceTrajectory, KinetoError, StressLabel, kinetosta
 pub use connector::{Between, Connector, ConnectorError, ConnectorLaw, Curve, Measure};
 pub use forces::{applied_forces, inertia_forces};
 pub use loads::{
-    AngleTorque, ElementInertia, ForceArg, ForceTable, Gravity, LoadError, Loads, NodalForce,
-    NodeMass,
+    AngleInertia, AngleTorque, ElementInertia, ForceArg, ForceTable, Gravity, LoadError, Loads,
+    NodalForce, NodeMass,
 };

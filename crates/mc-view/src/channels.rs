@@ -17,7 +17,7 @@ pub enum Derivative {
 }
 
 impl Derivative {
-    const ALL: [Self; 3] = [Self::Value, Self::Rate, Self::Accel];
+    pub const ALL: [Self; 3] = [Self::Value, Self::Rate, Self::Accel];
 
     fn suffix(self) -> &'static str {
         match self {
@@ -54,6 +54,25 @@ impl Channel {
         match self {
             Self::Coord { .. } | Self::Connector { .. } => false,
             Self::Driving(_) | Self::Power(_) | Self::ConnectorForce(_) | Self::Reaction(_) => true,
+        }
+    }
+}
+
+impl Channel {
+    /// Which derivative it is, for channels that have them.
+    pub fn derivative(self) -> Option<Derivative> {
+        match self {
+            Self::Coord { derivative, .. } | Self::Connector { derivative, .. } => Some(derivative),
+            _ => None,
+        }
+    }
+
+    /// The same quantity with another derivative.
+    pub fn with_derivative(self, derivative: Derivative) -> Self {
+        match self {
+            Self::Coord { id, .. } => Self::Coord { id, derivative },
+            Self::Connector { index, .. } => Self::Connector { index, derivative },
+            other => other,
         }
     }
 }
@@ -173,6 +192,22 @@ impl<'a> Results<'a> {
             .chain(forces)
             .chain(reactions.map(Channel::Reaction))
             .collect()
+    }
+
+    /// Heading under which `channel` is listed.
+    pub fn group(&self, channel: Channel) -> &'static str {
+        match channel {
+            Channel::Coord { id, .. } => {
+                let coord = self.mechanism.coords.get(id.0);
+                match coord.map(|c| c.label) {
+                    Some(CoordLabel::Angle(_)) => "Angles",
+                    _ => "Nodes",
+                }
+            }
+            Channel::Connector { .. } | Channel::ConnectorForce(_) => "Connectors",
+            Channel::Driving(_) | Channel::Power(_) => "Drives",
+            Channel::Reaction(_) => "Reactions",
+        }
     }
 
     /// Coordinates that are fixed or free, without those of the solver.

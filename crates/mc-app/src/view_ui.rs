@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use egui_plot::{Line, Plot, VLine};
-use mc_view::{Camera, Channel, Document, Formula, Playback};
+use mc_view::{Camera, Channel, Derivative, Document, Formula, Playback};
 
 use crate::app::{Command, Curves, Mode, ViewerApp};
 use crate::canvas;
@@ -213,20 +213,54 @@ fn plot_picker(
     egui::ComboBox::from_label("plot")
         .selected_text(selected)
         .show_ui(ui, |ui| {
+            if !formulas.is_empty() {
+                ui.weak("Formulas");
+            }
             for f in formulas {
                 let active = formula.as_ref() == Some(f);
                 if ui.selectable_label(active, f).clicked() {
                     *formula = Some(f.clone());
                 }
             }
+            // Derivatives are chosen below, which keeps the list short. A new
+            // quantity is shown with the derivative of the last one.
+            let value = |c: Channel| c.with_derivative(Derivative::Value);
+            let shown = channel.filter(|_| formula.is_none()).map(value);
+            let derivative = channel.and_then(Channel::derivative);
+            let mut heading = "";
             for c in doc.channels() {
-                let active = formula.is_none() && *channel == Some(c);
-                if ui.selectable_label(active, doc.label(c)).clicked() {
-                    *channel = Some(c);
+                if c != value(c) {
+                    continue;
+                }
+                let group = doc.results().group(c);
+                if group != heading {
+                    ui.weak(group);
+                    heading = group;
+                }
+                if ui
+                    .selectable_label(shown == Some(c), doc.label(c))
+                    .clicked()
+                {
+                    *channel = Some(derivative.map_or(c, |d| c.with_derivative(d)));
                     *formula = None;
                 }
             }
         });
+    if let Some(c) = channel.filter(|_| formula.is_none())
+        && let Some(current) = c.derivative()
+    {
+        ui.horizontal(|ui| {
+            for (derivative, name) in
+                Derivative::ALL
+                    .into_iter()
+                    .zip(["position", "velocity", "acceleration"])
+            {
+                if ui.selectable_label(current == derivative, name).clicked() {
+                    *channel = Some(c.with_derivative(derivative));
+                }
+            }
+        });
+    }
 }
 
 fn path_picker(ui: &mut egui::Ui, doc: &Document, node: &mut Option<u32>) {

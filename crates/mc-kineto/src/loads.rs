@@ -148,11 +148,20 @@ pub struct AngleTorque {
     pub curve: Curve,
 }
 
+/// Moment of inertia of a wheel that turns with an angle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AngleInertia {
+    pub angle: u32,
+    pub inertia: f64,
+}
+
 /// All loads of a mechanism.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Loads {
     pub node_masses: Vec<NodeMass>,
     pub element_inertias: Vec<ElementInertia>,
+    /// Several entries for one angle add up.
+    pub angle_inertias: Vec<AngleInertia>,
     pub gravity: Option<Gravity>,
     pub forces: Vec<NodalForce>,
     pub torques: Vec<AngleTorque>,
@@ -164,7 +173,7 @@ impl Loads {
     /// Checks the loads against `mech`.
     ///
     /// Groups are checked in this order: node masses, element inertias,
-    /// gravity, forces, torques, connectors. Within a group the first failing entry is reported.
+    /// angle inertias, gravity, forces, torques, connectors. Within a group the first failing entry is reported.
     pub fn validate(&self, mech: &Mechanism) -> Result<(), LoadError> {
         for m in &self.node_masses {
             if mech.node(m.node).is_none() {
@@ -203,6 +212,13 @@ impl Loads {
             if is_slider && ei.cog != 0.0 {
                 return Err(LoadError::SliderCog(ei.element));
             }
+        }
+
+        for i in &self.angle_inertias {
+            if mech.angle(i.angle).is_none() {
+                return Err(LoadError::UnknownAngle(i.angle));
+            }
+            finite_non_negative(i.inertia, || format!("inertia at angle {}", i.angle))?;
         }
 
         if let Some(g) = self.gravity
@@ -252,6 +268,7 @@ impl Loads {
     pub fn is_empty(&self) -> bool {
         self.node_masses.is_empty()
             && self.element_inertias.is_empty()
+            && self.angle_inertias.is_empty()
             && self.gravity.is_none()
             && self.forces.is_empty()
             && self.torques.is_empty()

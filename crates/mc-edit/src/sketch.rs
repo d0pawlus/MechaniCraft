@@ -72,6 +72,14 @@ pub enum EditError {
     GearNeedsTarget,
     #[error("the drawing has more than {MAX_LINES} lines: keep only the lines of the links")]
     TooManyLines,
+    #[error("nodes {0} and {1} belong to the same link, gear or connector and have to stay apart")]
+    NodesJoined(u32, u32),
+    #[error("the length of link {0} has to be above zero")]
+    BadLength(u32),
+    #[error("the centre of the wheel at node {0} needs supports in x and y to carry a drive")]
+    WheelNeedsGround(u32),
+    #[error("the wheel at node {0} already has a drive")]
+    WheelDriven(u32),
     #[error("links {0} and {1} do not meet at a node")]
     NotAdjacent(u32, u32),
 }
@@ -396,6 +404,9 @@ impl Sketch {
             })
             .collect();
         sketch.torques = loads.torques.iter().map(Torque::from_load).collect();
+        for i in &loads.angle_inertias {
+            sketch.add_wheel_inertia(i.angle, i.inertia);
+        }
         sketch.connectors = loads.connectors.iter().map(Connector::from_load).collect();
         sketch
     }
@@ -496,6 +507,7 @@ impl Sketch {
         Ok(Loads {
             node_masses,
             element_inertias,
+            angle_inertias: self.wheel_inertias(),
             gravity: self.gravity.map(|g| mc_kineto::Gravity {
                 value: g.value,
                 angle: g.angle,
@@ -517,7 +529,7 @@ impl Sketch {
     /// Whether the sketch can be animated, and what it still needs. Costs one
     /// matrix factorisation, independent of the number of time steps.
     pub fn status(&self) -> Status {
-        if self.links.is_empty() {
+        if self.links.is_empty() && self.gears.is_empty() {
             return Status::Empty;
         }
         let mechanism = match self.compile() {

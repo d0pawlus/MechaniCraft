@@ -409,3 +409,35 @@ fn partial_trajectory_is_processed() {
     assert_eq!(ft.states.len(), 10);
     assert!(ft.failure.is_none());
 }
+
+/// A block that slides through the pivot of its guide: the length of the
+/// slider element is zero halfway, and its inertia must not matter there.
+#[test]
+fn slider_with_inertia_passes_zero_length() {
+    let mut b = MechanismBuilder::new();
+    b.node(1, 0.0, 0.0, true, true)
+        .node(2, 0.1, 0.0, false, false)
+        .angle(1001, 0.0, true)
+        .angle(1002, 0.0, false)
+        .slider(1, 1, 2, 1001, 1002)
+        .input(
+            1,
+            InputLaw {
+                segments: vec![Segment::linear(1.0, 10, -0.2)],
+            },
+        );
+    let mech = b.build().unwrap();
+    let loads = Loads {
+        element_inertias: vec![ElementInertia {
+            element: 1,
+            mass: 0.0,
+            cog: 0.0,
+            inertia: 0.5,
+        }],
+        ..Loads::default()
+    };
+    let (traj, forces) = solve(&mech, &loads);
+    assert!(traj.states[5].q[coord(&mech, CoordLabel::NodeX(2))].abs() < 1e-12);
+    assert_eq!(forces.failure, None);
+    assert_eq!(forces.states.len(), 11);
+}
