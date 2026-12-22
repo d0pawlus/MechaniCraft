@@ -1050,3 +1050,52 @@ fn view_can_be_moved_and_reset_and_curves_follow_the_mechanism() {
     press(&mut h, "View");
     assert_eq!(h.state().curves.centrodes, None);
 }
+
+// --- typed dimensions, wheel drives, plot derivatives -------------------------
+
+/// Types into the number field with `label` and leaves it.
+fn type_into(h: &mut Ui, label: &str, text: &str) {
+    let field = h.get_by_label(label).rect().center();
+    h.hover_at(field);
+    h.drag_at(field);
+    h.drop_at(field);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+}
+
+#[test]
+fn link_length_and_angle_are_typed() {
+    let mut h = harness(ViewerApp::new());
+    press(&mut h, "New");
+    draw_four_bar(&mut h);
+    h.state_mut()
+        .canvas
+        .select(Some(mc_edit::Selection::Link(1)));
+    h.run_steps(2);
+    type_into(&mut h, "Length", "0.3");
+    type_into(&mut h, "Angle", "0");
+    let [p, q] = h.state().editor.sketch().link_ends(1).unwrap();
+    assert!((q[0] - p[0] - 0.3).abs() < 1e-9 && (q[1] - p[1]).abs() < 1e-9);
+    type_into(&mut h, "Length", "0");
+    let [_, same] = h.state().editor.sketch().link_ends(1).unwrap();
+    assert_eq!(same, q, "a length of zero is ignored");
+}
+
+#[test]
+fn derivatives_of_the_plotted_quantity_are_chosen_below_it() {
+    let mut h = harness(ViewerApp::new());
+    let label = |h: &Ui| {
+        let app = h.state();
+        app.doc.as_ref().unwrap().label(app.channel.unwrap())
+    };
+    press(&mut h, "velocity");
+    assert_eq!(label(&h), "x3'");
+    press(&mut h, "acceleration");
+    assert_eq!(label(&h), "x3''");
+    press(&mut h, "position");
+    assert_eq!(label(&h), "x3");
+}

@@ -84,6 +84,32 @@ impl Sketch {
         Ok(())
     }
 
+    /// The end of link `nr` that moves when its length or direction is typed:
+    /// the second one, unless only the first one is free.
+    pub fn free_end(&self, nr: u32) -> Option<usize> {
+        let link = self.link(nr)?;
+        let held = link
+            .nodes
+            .map(|n| self.node(n).is_some_and(|n| n.fix_x || n.fix_y));
+        Some(usize::from(held != [false, true]))
+    }
+
+    /// Gives link `nr` a length and a direction by moving its
+    /// [free end](Self::free_end).
+    pub fn set_link_line(&mut self, nr: u32, length: f64, angle: f64) -> Result<(), EditError> {
+        let link = *self.link(nr).ok_or(EditError::UnknownLink(nr))?;
+        let [p, q] = self.link_ends(nr).ok_or(EditError::UnknownLink(nr))?;
+        if length.is_nan() || length <= 0.0 {
+            return Err(EditError::BadLength(nr));
+        }
+        let d = [length * angle.cos(), length * angle.sin()];
+        if self.free_end(nr) == Some(0) {
+            self.move_node(link.nodes[0], [q[0] - d[0], q[1] - d[1]])
+        } else {
+            self.move_node(link.nodes[1], [p[0] + d[0], p[1] + d[1]])
+        }
+    }
+
     /// Fixes or releases a node in x and y.
     pub fn set_support(&mut self, nr: u32, fix_x: bool, fix_y: bool) -> Result<(), EditError> {
         let node = self.node_mut(nr)?;
@@ -119,41 +145,41 @@ impl Sketch {
         if self.drive_of(nr).is_some() {
             return Err(EditError::AlreadyDriven(nr));
         }
-        let (drive, travel) = match link.shape {
-            LinkShape::Slider => {
-                let [p, q] = self.link_ends(nr).ok_or(EditError::UnknownLink(nr))?;
-                let length = (q[0] - p[0]).hypot(q[1] - p[1]);
-                let drive = Drive {
-                    element: nr,
-                    kind: DriveKind::Length,
-                };
-                (drive, DEFAULT_STROKE * length)
-            }
-            LinkShape::Beam => {
-                let end = self
-                    .fixed_end(&link)
-                    .ok_or(EditError::DriveNeedsGround(nr))?;
-                let ground = self.add_angle(0.0, true);
-                let element = self.free_element_nr();
-                self.couplings.push(Coupling {
-                    nr: element,
-                    motor: true,
-                    angles: [ground, link.angles[end]],
-                    fixed: false,
-                });
-                let drive = Drive {
-                    element,
-                    kind: DriveKind::Rotation,
-                };
-                (drive, DEFAULT_TURN)
-            }
-        };
-        let motion = self.new_motion(travel);
-        self.inputs.push(Input {
-            element: drive.element,
-            motion,
+        if link.shape == LinkShape::Beam {
+            let end = self
+                .fixed_end(&link)
+                .ok_or(EditError::DriveNeedsGround(nr))?;
+            return Ok(self.drive_angle(link.angles[end]));
+        }
+        let [p, q] = self.link_ends(nr).ok_or(EditError::UnknownLink(nr))?;
+        let length = (q[0] - p[0]).hypot(q[1] - p[1]);
+        self.add_motion(nr, DEFAULT_STROKE * length);
+        Ok(Drive {
+            element: nr,
+            kind: DriveKind::Length,
+        })
+    }
+
+    /// Turns angle `angle` once against the ground.
+    pub(crate) fn drive_angle(&mut self, angle: u32) -> Drive {
+        let ground = self.add_angle(0.0, true);
+        let element = self.free_element_nr();
+        self.couplings.push(Coupling {
+            nr: element,
+            motor: true,
+            angles: [ground, angle],
+            fixed: false,
         });
-        Ok(drive)
+        self.add_motion(element, DEFAULT_TURN);
+        Drive {
+            element,
+            kind: DriveKind::Rotation,
+        }
+    }
+
+    fn add_motion(&mut self, element: u32, travel: f64) {
+        let motion = self.new_motion(travel);
+        self.inputs.push(Input { element, motion });
     }
 
     /// Constant-velocity motion over `travel` on the time grid of the existing
@@ -173,11 +199,16 @@ impl Sketch {
     /// Removes the drive of link `nr` together with its motor.
     pub fn remove_drive(&mut self, nr: u32) -> Result<(), EditError> {
         let drive = self.drive_of(nr).ok_or(EditError::NotDriven(nr))?;
+        self.remove_motion(drive);
+        Ok(())
+    }
+
+    /// Removes `drive` together with its motor.
+    pub fn remove_motion(&mut self, drive: Drive) {
         self.inputs.retain(|i| i.element != drive.element);
         self.couplings
             .retain(|c| !(c.motor && c.nr == drive.element));
         self.prune();
-        Ok(())
     }
 
     /// Changes segment `index` of the motion of `element`. Duration and step
@@ -464,7 +495,7 @@ impl Sketch {
         Ok(())
     }
 
-    fn node_mut(&mut self, nr: u32) -> Result<&mut Node, EditError> {
+    pub(crate) fn node_mut(&mut self, nr: u32) -> Result<&mut Node, EditError> {
         self.nodes
             .iter_mut()
             .find(|n| n.nr == nr)

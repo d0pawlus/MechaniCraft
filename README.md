@@ -7,7 +7,7 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 ## Stan: faza 7, kreatory, DXF i krzywe
 - Prawa ruchu: stała prędkość, harmoniczne, cykloidalne, wielomian 3-4-5, trapezowe, splajn przez punkty i plik ruchu (`t u` albo `t u v a` w SI). Ruch składa się z dowolnej liczby części, panel napędu pokazuje podgląd przebiegu.
 - Sprężyny liniowe, nieliniowe (z tablicy) i gazowe, tłumiki, tarcie i czujniki: między dwoma węzłami albo jako obrotowe w przegubie. Nie zmieniają ruchu, tylko siły napędu; długość, prędkość i siła każdego elementu mają własny wykres.
-- Koła zębate (także wewnętrzne), pasy (także skrzyżowane) i zębatki, w tym przekładnie obiegowe z dowolną liczbą obrotów. Element pilnuje przełożenia; odległość osi muszą utrzymać człony albo podpory.
+- Koła zębate (także wewnętrzne), pasy (także skrzyżowane) i zębatki, w tym przekładnie obiegowe z dowolną liczbą obrotów. Koło może mieć własny napęd i moment bezwładności. Element pilnuje przełożenia; odległość osi muszą utrzymać człony albo podpory.
 - Tory: węzeł prowadzony po gładkiej krzywej związanej z podłożem albo z członem (suwak krzywoliniowy). Krzywą wygina się, przeciągając jej punkty; zjechanie z końca toru zatrzymuje ruch z komunikatem.
 - Optymalizacja: tryb Optimize szuka położeń węzłów, dla których tor przechodzi najbliżej podanych punktów albo wzór ma najmniejszy szczyt, RMS lub największą wartość, z ograniczeniami przez cały ruch. Najlepszy projekt widać na tle rysunku, a jego przyjęcie to jeden krok cofania.
 - Kreatory (Wizard…): czworobok z długości, człon przechodzący przez trzy położenia, zadana zależność kątów (trzy pary) i prostowody Watta, Robertsa, Czebyszewa, Hoeckena i Evansa. Okno pokazuje tor na żywo i mówi, których położeń mechanizm nie osiąga.
@@ -17,7 +17,7 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 - Siły na węzłach i momenty na członach z edytowalnych tabel, zależne od czasu albo położenia węzła.
 
 Faza 4:
-- Edytor w `mcraft-view` (tryb Edit): rysowanie belek i suwaków przeciąganiem z przyciąganiem do węzłów i siatki, podpory, napędy, masy, grawitacja, połączenia sztywne, cofanie i ponawianie. Pasek na dole mówi, czego brakuje do ruchu; niedokończony mechanizm też można zapisać.
+- Edytor w `mcraft-view` (tryb Edit): rysowanie belek i suwaków przeciąganiem z przyciąganiem do węzłów i siatki, podpory, napędy, masy, grawitacja, połączenia sztywne, scalanie węzłów (upuszczenie jednego na drugi), długość i kąt członu z klawiatury, cofanie i ponawianie. Pasek na dole mówi, czego brakuje do ruchu; niedokończony mechanizm też można zapisać.
 - Własny format `.mcraft` (JSON z numerem wersji). Plik `.SAM` otwiera się do edycji, ale zapis tworzy zawsze nowy `.mcraft`.
 
 Faza 3:
@@ -31,9 +31,7 @@ Faza 1 i 2:
 - Import `.SAM` (podzbiór); nieobsługiwana treść daje czytelny błąd z numerem linii. Z `.SAM` wczytywane są belki, suwaki, przeguby, napędy obrotowe i ruch `CLINEAR`; pozostałe elementy i prawa ruchu są dostępne tylko w edytorze i formacie `.mcraft`.
 
 Ograniczenia (szczegóły i plan prac w [backlogu](docs/backlog.md)):
-- Dwóch istniejących węzłów nie da się scalić.
 - Tarcie ma stałą siłę, niezależną od nacisku; w pobliżu zerowej prędkości jest wygładzone.
-- Bezwładność obrotowa suwaka może dać błąd osobliwości dla konfiguracji, która fizycznie jest regularna (suwak przechodzi przez węzeł o zerowej długości).
 - Brak pełnych testów części ścieżek błędów kinetostatyki i importu obciążeń.
 - Przy błędzie solvera sił `analyze --forces` zapisuje wynik częściowy (kod wyjścia `2`).
 

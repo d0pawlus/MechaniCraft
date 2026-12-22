@@ -179,11 +179,21 @@ impl ViewerApp {
         };
         ui.strong(format!("{kind} {nr}"));
         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-        ui.label(format!(
-            "Length {} m, angle {:.2}°",
-            decimal(dx.hypot(dy)),
-            dy.atan2(dx).to_degrees()
-        ));
+        let (length, angle) = (dx.hypot(dy), dy.atan2(dx));
+        let moved = sketch.free_end(nr).map_or(0, |end| link.nodes[end]);
+        let speed = 1.0 / self.camera.map_or(1000.0, |c| c.scale);
+        let line = ui.scope(|ui| {
+            let new = number(ui, "Length", length, speed, " m").filter(|&l| l > 0.0);
+            let degrees = number(ui, "Angle", angle.to_degrees(), 0.5, "°");
+            (new.is_some() || degrees.is_some()).then(|| {
+                let angle = degrees.map_or(angle, f64::to_radians);
+                (new.unwrap_or(length), angle)
+            })
+        });
+        line.response.on_hover_text(format!("Moves node {moved}"));
+        if let Some((length, angle)) = line.inner {
+            self.edit_value(("link line", nr), |s| s.set_link_line(nr, length, angle));
+        }
         if let Some(mass) = number(ui, "Mass", link.mass, 0.01, " kg") {
             self.edit_value(("link mass", nr), |s| s.edit_link(nr, |l| l.mass = mass));
         }
@@ -209,7 +219,8 @@ impl ViewerApp {
             }
         }
         ui.separator();
-        self.drive_panel(ui, nr);
+        let drive = self.editor.sketch().drive_of(nr);
+        self.drive_panel(ui, drive, "Add drive", |s| s.add_drive(nr));
         ui.separator();
         self.torque_panel(ui, nr);
         self.rotary_panel(ui, nr);
@@ -300,6 +311,9 @@ impl ViewerApp {
         let selected = self.canvas.selection(sketch);
         let color = ui.visuals().strong_text_color();
         paint_sketch(ui, painter, sketch, selected, color, pos);
+        if let Some(p) = self.canvas.target(sketch) {
+            painter.circle_stroke(pos(p), HIT_RADIUS as f32, Stroke::new(2.0, accent));
+        }
     }
 
     /// Area with a grid that can be zoomed and moved.
@@ -516,10 +530,13 @@ pub(crate) fn paint_sketch(
 
 /// Position of the node at which two angles meet.
 fn joint_of(sketch: &Sketch, angles: [u32; 2]) -> Option<[f64; 2]> {
-    sketch.links.iter().find_map(|l| {
+    let on_link = sketch.links.iter().find_map(|l| {
         let end = l.angles.iter().position(|a| angles.contains(a))?;
-        sketch.node(l.nodes[end]).map(|n| n.pos())
-    })
+        Some(l.nodes[end])
+    });
+    let mut wheels = sketch.gears.iter().flat_map(|g| g.wheels());
+    let on_wheel = || wheels.find(|w| angles.contains(&w.angle)).map(|w| w.node);
+    sketch.node(on_link.or_else(on_wheel)?).map(|n| n.pos())
 }
 
 /// Labelled number that can be dragged or typed; returns a changed value.

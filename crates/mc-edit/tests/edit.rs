@@ -1214,3 +1214,150 @@ fn lines_that_touch_become_joined_beams() {
     );
     assert_eq!(Sketch::from_lines(&[]).unwrap(), Sketch::default());
 }
+
+// --- joining nodes, typed lines, wheels ------------------------------------
+
+#[test]
+fn a_node_dropped_on_another_joins_it_in_one_step() {
+    let mut s = driven_four_bar();
+    // A second chain beside the four-bar, to be hung on node 3.
+    s.add_link(
+        LinkShape::Beam,
+        End::Point([0.6, 0.3]),
+        End::Point([0.8, 0.3]),
+    )
+    .unwrap();
+    let (a, b) = (s.links[3].nodes[0], s.links[3].nodes[1]);
+    s.set_support(a, false, true).unwrap();
+    s.set_node_mass(a, 2.0).unwrap();
+    s.set_node_mass(3, 1.0).unwrap();
+    s.forces.push(Force {
+        node: a,
+        by: ForceBy::NodeX(a),
+        rows: vec![[0.0, 5.0, 0.0]],
+    });
+    s.add_connector(End::Node(a), End::Node(1)).unwrap();
+    let mut e = Editor::new(s.clone()).unwrap();
+    let mut c = Canvas::default();
+    assert!(c.press(&e, [0.6, 0.3], SNAP));
+    c.drag(&mut e, [0.5, 0.3], SNAP);
+    assert_eq!(c.target(e.sketch()), None);
+    c.drag(&mut e, [0.351, 0.249], SNAP);
+    assert_eq!(c.target(e.sketch()), Some([0.35, 0.25]));
+    c.release(&mut e, [0.351, 0.249], SNAP).unwrap();
+
+    let joined = e.sketch();
+    assert_consistent(joined);
+    assert!(joined.node(a).is_none());
+    assert_eq!(joined.links[3].nodes, [3, b]);
+    let node = joined.node(3).unwrap();
+    assert_eq!((node.mass, node.fix_x, node.fix_y), (3.0, false, true));
+    assert_eq!(joined.forces[0].node, 3);
+    assert_eq!(joined.forces[0].by, ForceBy::NodeX(3));
+    assert_eq!(joined.connectors[0].between, Between::Nodes([3, 1]));
+    assert_eq!(c.selection(joined), Some(Selection::Node(3)));
+    e.undo();
+    assert_eq!(*e.sketch(), s);
+}
+
+#[test]
+fn nodes_of_one_part_are_not_joined() {
+    let mut s = four_bar();
+    assert_eq!(s.merge_nodes(1, 2), Err(EditError::NodesJoined(1, 2)));
+    assert_eq!(s.merge_nodes(1, 9), Err(EditError::UnknownNode(9)));
+    s.merge_nodes(2, 2).unwrap();
+    s.add_connector(End::Node(1), End::Node(3)).unwrap();
+    assert_eq!(s.merge_nodes(3, 1), Err(EditError::NodesJoined(3, 1)));
+}
+
+#[test]
+fn a_typed_length_or_direction_moves_the_free_end() {
+    let mut s = four_bar();
+    s.set_link_line(1, 0.2, 0.0).unwrap();
+    let p = s.node(2).unwrap().pos();
+    assert_abs_diff_eq!(p[0], 0.2, epsilon = 1e-12);
+    assert_abs_diff_eq!(p[1], 0.0, epsilon = 1e-12);
+    // Link 3 ends in a support, so its first node moves.
+    assert_eq!(s.free_end(3), Some(0));
+    s.set_link_line(3, 0.3, -PI / 2.0).unwrap();
+    let p = s.node(3).unwrap().pos();
+    assert_abs_diff_eq!(p[0], 0.4, epsilon = 1e-12);
+    assert_abs_diff_eq!(p[1], 0.3, epsilon = 1e-12);
+    for bad in [0.0, -1.0, f64::NAN] {
+        assert_eq!(s.set_link_line(1, bad, 0.0), Err(EditError::BadLength(1)));
+    }
+    assert_consistent(&s);
+}
+
+/// Two gears on fixed centres that turn on their own.
+fn gear_train() -> (Sketch, u32) {
+    let mut s = Sketch::default();
+    // A held link carries the centres.
+    let frame = End::Point([0.0, 0.0]);
+    s.add_link(LinkShape::Beam, frame, End::Point([0.3, 0.0]))
+        .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.set_support(2, true, true).unwrap();
+    let nr = s.add_gear(1, 2).unwrap();
+    s.edit_gear(nr, |g| {
+        if let Mesh::Gear { teeth, .. } = &mut g.mesh {
+            *teeth = [20.0, 40.0];
+        }
+        g.inertia = [0.0, 3.0];
+    })
+    .unwrap();
+    (s, nr)
+}
+
+#[test]
+fn a_wheel_on_its_own_is_driven_and_has_inertia() {
+    let (mut s, nr) = gear_train();
+    let drive = s.add_wheel_drive(nr, 0).unwrap();
+    assert_eq!(s.drive_of_wheel(nr, 0), Some(drive));
+    assert_eq!(s.add_wheel_drive(nr, 0), Err(EditError::WheelDriven(1)));
+    let step = Step {
+        law: Law::Cycloidal,
+        ..Step::linear(1.0, 40, TAU)
+    };
+    s.set_step(drive.element, 0, step).unwrap();
+    // The held link is a redundant constraint, so the frame goes.
+    s.delete_link(1).unwrap();
+    assert_consistent(&s);
+    assert_eq!(s.gears.len(), 1);
+    assert_eq!(s.status(), Status::Ready);
+    let project = s.compile().unwrap();
+    assert_eq!(Sketch::from_project(&project).gears[0].inertia, [0.0, 3.0]);
+
+    let motion = analyze(&project.mechanism).unwrap();
+    let forces = mc_kineto::kinetostatics(&project.mechanism, &project.loads, &motion).unwrap();
+    // The other wheel turns half as fast: its inertia counts a quarter.
+    let angle = s.gear(nr).unwrap().wheel.angle;
+    let k = project.mechanism.angle(angle).unwrap().0;
+    let mut largest = 0.0f64;
+    for (state, force) in motion.states.iter().zip(&forces.states) {
+        assert_abs_diff_eq!(force.driving[0], 0.75 * state.qdd[k], epsilon = 1e-9);
+        largest = largest.max(force.driving[0].abs());
+    }
+    assert!(largest > 1.0);
+
+    s.remove_motion(drive);
+    assert!(s.inputs.is_empty() && s.couplings.is_empty());
+    s.add_wheel_drive(nr, 0).unwrap();
+    s.delete_gear(nr).unwrap();
+    assert!(s.inputs.is_empty() && s.couplings.is_empty() && s.angles.is_empty());
+}
+
+#[test]
+fn the_drive_tool_works_on_the_rim_of_a_wheel() {
+    let (s, nr) = gear_train();
+    let mut e = Editor::new(s).unwrap();
+    let mut c = with_tool(Tool::Drive);
+    // The larger wheel: centre (0.3, 0), radius 0.2.
+    c.click(&mut e, [0.3, 0.2], SNAP).unwrap();
+    assert!(e.sketch().drive_of_wheel(nr, 1).is_some());
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Gear(nr)));
+    e.undo();
+    e.apply(|s| s.set_support(2, false, true)).unwrap();
+    let refused = c.click(&mut e, [0.3, 0.2], SNAP);
+    assert_eq!(refused, Err(EditError::WheelNeedsGround(2)));
+}

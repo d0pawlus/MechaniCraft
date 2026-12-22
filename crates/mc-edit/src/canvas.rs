@@ -21,7 +21,7 @@ pub enum Tool {
     Track,
     /// Click a node to change its support.
     Support,
-    /// Click a link to drive it.
+    /// Click a link or the rim of a wheel to drive it.
     Drive,
 }
 
@@ -91,6 +91,8 @@ pub struct Canvas {
     selection: Option<Selection>,
     draft: Option<Draft>,
     dragged: Option<Dragged>,
+    /// Node that the dragged one joins when it is dropped.
+    target: Option<u32>,
 }
 
 impl Canvas {
@@ -159,7 +161,12 @@ impl Canvas {
         if let Some(draft) = &mut self.draft {
             draft.to = position(editor.sketch(), end_at(editor.sketch(), p, snap)).unwrap_or(p);
         }
-        let to = snap.to_grid(p);
+        self.target = match self.dragged {
+            Some(Dragged::Node(nr)) => join_target(editor.sketch(), nr, p, snap.radius),
+            _ => None,
+        };
+        let target = self.target.and_then(|nr| editor.sketch().node(nr));
+        let to = target.map_or(snap.to_grid(p), |n| n.pos());
         // What is dragged stays at its last valid place.
         let _ = match self.dragged {
             Some(Dragged::Node(nr)) => {
@@ -181,8 +188,15 @@ impl Canvas {
         snap: Snap,
     ) -> Result<(), EditError> {
         self.drag(editor, p, snap);
+        let joined = match (self.dragged.take(), self.target.take()) {
+            (Some(Dragged::Node(nr)), Some(into)) => {
+                self.selection = Some(Selection::Node(into));
+                editor.apply_merged(("drag node", nr), |s| s.merge_nodes(nr, into))
+            }
+            _ => Ok(()),
+        };
         editor.end_merge();
-        self.dragged = None;
+        joined?;
         let Some(draft) = self.draft.take() else {
             return Ok(());
         };
@@ -255,11 +269,13 @@ impl Canvas {
                 editor.apply(|s| s.set_support(nr, x, y))?;
             }
             Tool::Drive => {
-                let Some(nr) = link_at(editor.sketch(), p, snap.radius) else {
-                    return Ok(());
-                };
-                self.selection = Some(Selection::Link(nr));
-                editor.apply(|s| s.add_drive(nr))?;
+                if let Some(nr) = link_at(editor.sketch(), p, snap.radius) {
+                    self.selection = Some(Selection::Link(nr));
+                    editor.apply(|s| s.add_drive(nr))?;
+                } else if let Some((nr, wheel)) = wheel_at(editor.sketch(), p, snap.radius) {
+                    self.selection = Some(Selection::Gear(nr));
+                    editor.apply(|s| s.add_wheel_drive(nr, wheel))?;
+                }
             }
         }
         Ok(())
@@ -269,6 +285,12 @@ impl Canvas {
     pub fn cancel(&mut self) {
         self.draft = None;
         self.dragged = None;
+        self.target = None;
+    }
+
+    /// Position of the node that a dragged one joins when it is dropped now.
+    pub fn target(&self, sketch: &Sketch) -> Option<[f64; 2]> {
+        sketch.node(self.target?).map(|n| n.pos())
     }
 
     /// Whether a link is being drawn or a node moved.
@@ -349,13 +371,25 @@ fn connector_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
 }
 
 fn gear_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
+    wheel_at(sketch, p, radius).map(|(nr, _)| nr)
+}
+
+/// Gear with a rim at `p`, and the index of that wheel.
+fn wheel_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<(u32, usize)> {
     nearest(
         sketch.gears.iter().flat_map(|g| {
-            let circles = sketch.gear_circles(g.nr).into_iter();
-            circles.map(move |(c, r)| (g.nr, (distance(c, p) - r).abs()))
+            let circles = sketch.gear_circles(g.nr).into_iter().enumerate();
+            circles.map(move |(i, (c, r))| ((g.nr, i), (distance(c, p) - r).abs()))
         }),
         radius,
     )
+}
+
+/// Node near `p` that node `nr` can be joined with.
+fn join_target(sketch: &Sketch, nr: u32, p: [f64; 2], radius: f64) -> Option<u32> {
+    let others = sketch.nodes.iter().filter(|n| n.nr != nr);
+    let free = others.filter(|n| !sketch.are_joined(nr, n.nr));
+    nearest(free.map(|n| (n.nr, distance(n.pos(), p))), radius)
 }
 
 fn track_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
@@ -377,7 +411,7 @@ fn track_point_at(sketch: &Sketch, nr: u32, p: [f64; 2], radius: f64) -> Option<
         .map(|(i, _)| i)
 }
 
-fn nearest(items: impl Iterator<Item = (u32, f64)>, radius: f64) -> Option<u32> {
+fn nearest<T>(items: impl Iterator<Item = (T, f64)>, radius: f64) -> Option<T> {
     items
         .filter(|&(_, d)| d <= radius)
         .min_by(|a, b| a.1.total_cmp(&b.1))

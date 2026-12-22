@@ -107,9 +107,14 @@ pub fn inertia_forces(
                 add(&mut f, p[c].0, ei.mass * (1.0 - s) * acc);
                 add(&mut f, qn[c].0, ei.mass * s * acc);
             }
-            if ei.inertia != 0.0
-                && let Some(la) = line_angle(mech, el, q, qd)
-            {
+            if ei.inertia == 0.0 {
+                continue;
+            }
+            // A slider may shrink to zero length, where its line has no
+            // direction. Its angle always has one, and turns the same way.
+            if let ElementKind::Slider { a, .. } = &el.kind {
+                add(&mut f, a.0, ei.inertia * at(qdd, a.0));
+            } else if let Some(la) = line_angle(mech, el, q, qd) {
                 // alpha_ddot = grad . qdd + convective term
                 let alpha_dd: f64 =
                     la.grad.iter().map(|(k, gk)| gk * at(qdd, k.0)).sum::<f64>() + la.conv;
@@ -117,6 +122,11 @@ pub fn inertia_forces(
                     add(&mut f, k.0, ei.inertia * alpha_dd * gk);
                 }
             }
+        }
+    }
+    for i in &loads.angle_inertias {
+        if let Some(a) = mech.angle(i.angle) {
+            add(&mut f, a.0, i.inertia * at(qdd, a.0));
         }
     }
     f

@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use egui_plot::{Line, Plot};
-use mc_edit::{Drive, DriveKind, Law, MAX_STEPS, Step};
+use mc_edit::{Drive, DriveKind, EditError, Law, MAX_STEPS, Sketch, Step};
 
 use crate::app::{Command, ViewerApp};
 use crate::edit_ui::number;
@@ -71,10 +71,17 @@ fn new_law(index: usize) -> Option<Law> {
 }
 
 impl ViewerApp {
-    pub(crate) fn drive_panel(&mut self, ui: &mut egui::Ui, nr: u32) {
-        let Some(drive) = self.editor.sketch().drive_of(nr) else {
-            if ui.button("Add drive").clicked() {
-                self.edit(|s| s.add_drive(nr).map(|_| ()));
+    /// Properties of `drive`, or a button that adds one with `add`.
+    pub(crate) fn drive_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        drive: Option<Drive>,
+        add_text: &str,
+        add: impl FnOnce(&mut Sketch) -> Result<Drive, EditError>,
+    ) {
+        let Some(drive) = drive else {
+            if ui.button(add_text).clicked() {
+                self.edit(|s| add(s).map(|_| ()));
             }
             return;
         };
@@ -96,13 +103,16 @@ impl ViewerApp {
             .on_hover_text("Continue the motion, e.g. with a dwell or a return.")
             .clicked()
         {
-            self.edit(mc_edit::Sketch::add_part);
+            self.edit(Sketch::add_part);
         }
         if self.editor.sketch().inputs.len() > 1 {
             ui.weak("Parts, durations and steps are shared by all drives.");
         }
         if ui.button("Remove drive").clicked() {
-            self.edit(|s| s.remove_drive(nr));
+            self.edit(|s| {
+                s.remove_motion(drive);
+                Ok(())
+            });
         }
     }
 
