@@ -36,7 +36,27 @@ pub enum FileEvent {
         name: String,
         bytes: Vec<u8>,
     },
+    /// Results were written to a file of this name.
+    Exported(String),
     Failed(String),
+}
+
+/// Files that are only written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Export {
+    /// Table of all channels.
+    Csv,
+    /// Drawing of the current frame.
+    Dxf,
+}
+
+impl Export {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Dxf => "dxf",
+        }
+    }
 }
 
 /// What a chosen file is for.
@@ -100,17 +120,21 @@ impl Inbox {
 
 /// Whether `path` is a native project that may be saved over.
 pub fn is_native(path: &Path) -> bool {
+    has_extension(path, EXTENSION)
+}
+
+fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
 }
 
 /// Suggested file name for a project shown as `name`.
-pub fn suggested_name(name: &str) -> String {
+pub fn suggested_name(name: &str, extension: &str) -> String {
     let stem = Path::new(name).file_stem().map_or_else(
         || "mechanism".to_owned(),
         |s| s.to_string_lossy().into_owned(),
     );
-    format!("{stem}.{EXTENSION}")
+    format!("{stem}.{extension}")
 }
 
 impl Wanted {
@@ -119,8 +143,8 @@ impl Wanted {
         let dialog = rfd::AsyncFileDialog::new();
         match self {
             Self::Project => dialog.add_filter(
-                "MechaniCraft or SAM project",
-                &[EXTENSION, "sam", "SAM", "Sam"],
+                "MechaniCraft or SAM project, DXF drawing",
+                &[EXTENSION, "sam", "SAM", "Sam", "dxf", "DXF"],
             ),
             // Motion files come with any extension.
             Self::Motion { .. } => dialog,
@@ -192,7 +216,7 @@ pub fn save(
     let (inbox, ctx, sketch) = (inbox.clone(), ctx.clone(), sketch.clone());
     let chosen = rfd::AsyncFileDialog::new()
         .add_filter("MechaniCraft project", &[EXTENSION])
-        .set_file_name(suggested_name(name))
+        .set_file_name(suggested_name(name, EXTENSION))
         .save_file();
     run_dialog(async move {
         let event = chosen.await.map(|f| write_chosen(f.path(), &sketch));
@@ -209,7 +233,7 @@ pub fn save(
     name: &str,
     sketch: &Sketch,
 ) {
-    let name = suggested_name(name);
+    let name = suggested_name(name, EXTENSION);
     inbox.push(match crate::web::download(&name, &to_json(sketch)) {
         Ok(()) => FileEvent::Saved {
             name,
@@ -220,25 +244,73 @@ pub fn save(
     });
 }
 
-/// Writes to a path from the save dialog. Another extension gets `.mcraft`
-/// appended, so that a `.SAM` file is never replaced. The dialog has not asked
-/// about the resulting name, so an existing file is left alone.
+/// Writes results to a file chosen in a dialog.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export(inbox: &Inbox, ctx: &egui::Context, name: &str, kind: Export, text: String) {
+    if !inbox.open_dialog() {
+        return;
+    }
+    let (inbox, ctx) = (inbox.clone(), ctx.clone());
+    let extension = kind.extension();
+    let chosen = rfd::AsyncFileDialog::new()
+        .add_filter(extension.to_uppercase(), &[extension])
+        .set_file_name(suggested_name(name, extension))
+        .save_file();
+    run_dialog(async move {
+        let event = chosen.await.map(|f| write_export(f.path(), kind, &text));
+        inbox.close_dialog(event, &ctx);
+    });
+}
+
+/// Downloads results as a file.
+#[cfg(target_arch = "wasm32")]
+pub fn export(inbox: &Inbox, _ctx: &egui::Context, name: &str, kind: Export, text: String) {
+    let name = suggested_name(name, kind.extension());
+    inbox.push(match crate::web::download(&name, &text) {
+        Ok(()) => FileEvent::Exported(name),
+        Err(err) => FileEvent::Failed(err),
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_export(path: &Path, kind: Export, text: &str) -> FileEvent {
+    let written = with_extension(path, kind.extension()).and_then(|path| {
+        let name = display_name(&path);
+        match replace_file(&path, text) {
+            Ok(()) => Ok(name),
+            Err(err) => Err(format!("{name}: not saved: {err}")),
+        }
+    });
+    written.map_or_else(FileEvent::Failed, FileEvent::Exported)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn write_chosen(path: &Path, sketch: &Sketch) -> FileEvent {
-    if is_native(path) {
-        return write_project(path, sketch);
+    match with_extension(path, EXTENSION) {
+        Ok(path) => write_project(&path, sketch),
+        Err(err) => FileEvent::Failed(err),
+    }
+}
+
+/// Path from a save dialog with `extension`. Another extension is kept and
+/// gets this one appended, so that e.g. a `.SAM` file is never replaced. The
+/// dialog has not asked about the resulting name, so it must be a new one.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_extension(path: &Path, extension: &str) -> Result<PathBuf, String> {
+    if has_extension(path, extension) {
+        return Ok(path.to_owned());
     }
     let mut full = path.as_os_str().to_owned();
     full.push(".");
-    full.push(EXTENSION);
+    full.push(extension);
     let full = PathBuf::from(full);
     if full.exists() {
-        return FileEvent::Failed(format!(
+        return Err(format!(
             "{} already exists, choose another name",
             display_name(&full)
         ));
     }
-    write_project(&full, sketch)
+    Ok(full)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -407,6 +479,16 @@ mod tests {
     }
 
     #[test]
+    fn exports_get_their_extension() {
+        let dir = TempDir::new("export");
+        let event = write_export(&dir.0.join("run 1"), Export::Csv, "t\n");
+        assert_eq!(event, FileEvent::Exported("run 1.csv".into()));
+        assert_eq!(std::fs::read(dir.0.join("run 1.csv")).unwrap(), b"t\n");
+        let event = write_export(&dir.0.join("no/a.dxf"), Export::Dxf, "");
+        assert!(matches!(event, FileEvent::Failed(e) if e.starts_with("a.dxf: not saved")));
+    }
+
+    #[test]
     fn failed_write_is_reported() {
         let event = write_project(
             Path::new("/definitely/missing/x.mcraft"),
@@ -431,8 +513,8 @@ mod tests {
 
     #[test]
     fn suggested_name_replaces_the_extension() {
-        assert_eq!(suggested_name("SLCR.SAM"), "SLCR.mcraft");
-        assert_eq!(suggested_name("Untitled"), "Untitled.mcraft");
+        assert_eq!(suggested_name("SLCR.SAM", "csv"), "SLCR.csv");
+        assert_eq!(suggested_name("Untitled", EXTENSION), "Untitled.mcraft");
     }
 
     #[cfg(unix)]

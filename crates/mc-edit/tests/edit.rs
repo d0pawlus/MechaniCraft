@@ -1189,3 +1189,28 @@ fn deleting_an_end_of_a_link_deletes_the_tracks_on_it() {
     s.delete_node(1).unwrap();
     assert!(s.tracks.is_empty());
 }
+
+// --- drawings ----------------------------------------------------------------
+
+#[test]
+fn lines_that_touch_become_joined_beams() {
+    let s = Sketch::from_lines(&[
+        [[0.0, 0.0], [0.0, 0.1]],
+        // Drawn with a small gap.
+        [[0.000_01, 0.1], [0.3, 0.2]],
+        // The first one again, backwards.
+        [[0.0, 0.1], [0.0, 0.0]],
+        // No length.
+        [[0.3, 0.2], [0.3, 0.2]],
+    ])
+    .unwrap();
+    assert_eq!((s.links.len(), s.nodes.len()), (2, 3));
+    assert_eq!(s.links[1].nodes, [2, 3]);
+    assert_consistent(&s);
+    let many = vec![[[0.0, 0.0], [1.0, 0.0]]; mc_edit::MAX_LINES + 1];
+    assert_eq!(
+        Sketch::from_lines(&many).unwrap_err(),
+        EditError::TooManyLines
+    );
+    assert_eq!(Sketch::from_lines(&[]).unwrap(), Sketch::default());
+}

@@ -1,13 +1,14 @@
 //! `mcraft`: command-line front end for the MechaniCraft kinematic core.
 //!
-//! * `mcraft analyze <FILE> [-o <CSV>] [--nodes 3,2] [--forces]` imports a
-//!   `.SAM` file, runs the kinematic analysis and writes a CSV table of node
+//! * `mcraft analyze <FILE> [-o <CSV>] [--nodes 3,2] [--forces]` reads a
+//!   `.SAM` or `.mcraft` file, runs the kinematic analysis and writes a CSV table of node
 //!   positions, velocities and accelerations. With `--forces` the loads are
 //!   imported too and the kinetostatic columns are appended: driving force and
 //!   power per input (`DRV`, `PWR`), reactions on fixed coordinates (`RX`, `RY`,
-//!   `RA`) and the normal force of each beam (`N`).
+//!   `RA`), the normal force of each beam (`N`), and the length or rotation and
+//!   the force of each spring, damper and sensor (`E`, `F`).
 //! * `mcraft check <DIR>` runs the import, kinematics and kinetostatics on every
-//!   `.sam` file in a directory and prints one status line per file.
+//!   `.sam` and `.mcraft` file in a directory and prints one status line per file.
 //!
 //! Exit codes: `0` success, `1` import, I/O or argument error (or a `FAILED`
 //! file in `check`), `2` kinematic or force analysis stopped early (partial
@@ -21,9 +22,9 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, anyhow};
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
-use mc_core::{CoordId, CoordLabel, ElementKind, Mechanism, Trajectory, analyze};
-use mc_kineto::{ForceTrajectory, kinetostatics};
-use mc_samfile::{ImportError, SamError, import_project, import_sam};
+use mc_core::{CoordId, CoordLabel, ElementKind, Mechanism, State, Trajectory, analyze};
+use mc_kineto::{ConnectorLaw, ForceTrajectory, Loads, kinetostatics};
+use mc_samfile::{ImportError, Project, SamError, import_project, import_sam};
 
 /// Exit code when the analysis stopped before the end of the motion.
 const EXIT_PARTIAL: u8 = 2;
@@ -32,7 +33,7 @@ const EXIT_PARTIAL: u8 = 2;
 #[command(
     name = "mcraft",
     version,
-    about = "Planar mechanism kinematics from SAM files"
+    about = "Planar mechanism analysis of SAM and MechaniCraft files"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -41,9 +42,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Analyse a `.SAM` file and write node kinematics as CSV.
+    /// Analyse a `.SAM` or `.mcraft` file and write node kinematics as CSV.
     Analyze {
-        /// Path to the `.SAM` file.
+        /// Path to the `.SAM` or `.mcraft` file.
         file: PathBuf,
         /// Write the CSV to this file instead of stdout.
         #[arg(short, long, value_name = "CSV")]
@@ -51,12 +52,12 @@ enum Command {
         /// Comma-separated node numbers to export (default: all nodes).
         #[arg(long, value_name = "NR,NR,...", value_delimiter = ',')]
         nodes: Option<Vec<u32>>,
-        /// Import the loads and append driving force, power, reactions and
-        /// beam normal forces to the table.
+        /// Import the loads and append driving force, power, reactions, beam
+        /// normal forces and connector forces to the table.
         #[arg(long)]
         forces: bool,
     },
-    /// Import and analyse every `.sam` file in a directory.
+    /// Import and analyse every `.sam` and `.mcraft` file in a directory.
     Check {
         /// Directory to scan (not recursive).
         dir: PathBuf,
@@ -105,8 +106,12 @@ fn analyze_command(
     let bytes = fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let (mech, loads) = if forces {
         let project =
-            import_project(&bytes).with_context(|| format!("cannot import {}", file.display()))?;
+            read_project(&bytes).with_context(|| format!("cannot import {}", file.display()))?;
         (project.mechanism, Some(project.loads))
+    } else if is_native(&bytes) {
+        let project =
+            read_native(&bytes).with_context(|| format!("cannot import {}", file.display()))?;
+        (project.mechanism, None)
     } else {
         (
             import_sam(&bytes).with_context(|| format!("cannot import {}", file.display()))?,
@@ -119,7 +124,7 @@ fn analyze_command(
         Some(loads) => Some(kinetostatics(&mech, loads, &traj).context("kinetostatics failed")?),
         None => None,
     };
-    let columns = force_traj.as_ref().map(|_| ForceColumns::new(&mech));
+    let columns = loads.as_ref().map(|loads| ForceColumns::new(&mech, loads));
     let extra = match (&columns, &force_traj) {
         (Some(c), Some(ft)) => Some((c, ft)),
         _ => None,
@@ -161,6 +166,24 @@ fn analyze_command(
     Ok(code)
 }
 
+/// Whether the file is a `.mcraft` project, which is JSON.
+fn is_native(bytes: &[u8]) -> bool {
+    bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
+}
+
+fn read_native(bytes: &[u8]) -> Result<Project> {
+    Ok(mc_edit::from_json(bytes)?.compile()?)
+}
+
+/// Mechanism and loads of a file of either format.
+fn read_project(bytes: &[u8]) -> Result<Project> {
+    if is_native(bytes) {
+        read_native(bytes)
+    } else {
+        Ok(import_project(bytes)?)
+    }
+}
+
 /// Resolves the requested node numbers to `(nr, x, y)` coordinate ids in
 /// ascending node order. Without a request, all nodes of the mechanism are used.
 fn select_nodes(
@@ -195,18 +218,24 @@ enum ForceSource {
     Power(usize),
     Reaction(CoordId),
     Normal(u32),
+    /// Length or rotation of a connector.
+    Extent(usize),
+    /// Force or torque of a connector.
+    Connector(usize),
 }
 
 /// The kinetostatic columns appended by `--forces`, in output order: per
 /// input `DRV`/`PWR`, then reactions on fixed coordinates (nodes ascending by
 /// NR with `RX` before `RY`, then angles ascending by NR), then `N` per beam
-/// ascending by element NR.
-struct ForceColumns {
+/// ascending by element NR, then `E`/`F` per connector (sensors have no `F`).
+struct ForceColumns<'a> {
+    mech: &'a Mechanism,
+    loads: &'a Loads,
     cols: Vec<(String, ForceSource)>,
 }
 
-impl ForceColumns {
-    fn new(mech: &Mechanism) -> Self {
+impl<'a> ForceColumns<'a> {
+    fn new(mech: &'a Mechanism, loads: &'a Loads) -> Self {
         let mut cols = Vec::new();
         for (i, input) in mech.inputs.iter().enumerate() {
             cols.push((format!("DRV{}", input.element_nr), ForceSource::Driving(i)));
@@ -250,14 +279,25 @@ impl ForceColumns {
         for nr in beams {
             cols.push((format!("N{nr}"), ForceSource::Normal(nr)));
         }
-        ForceColumns { cols }
+        for (i, connector) in loads.connectors.iter().enumerate() {
+            cols.push((format!("E{}", connector.nr), ForceSource::Extent(i)));
+            if connector.law != ConnectorLaw::Sensor {
+                cols.push((format!("F{}", connector.nr), ForceSource::Connector(i)));
+            }
+        }
+        ForceColumns { mech, loads, cols }
     }
 
     /// Value of every column at `step`. Mode 0 of a beam is always an equation
     /// of the mode system, so the zero fallback for a missing stress cannot
-    /// occur; it only avoids a panic.
-    fn values(&self, forces: &ForceTrajectory, step: usize) -> Vec<f64> {
+    /// occur; it only avoids a panic. The same holds for a connector, whose
+    /// nodes and angles were checked with the loads.
+    fn values(&self, motion: &State, forces: &ForceTrajectory, step: usize) -> Vec<f64> {
         let state = &forces.states[step];
+        let extent = |i: usize| {
+            let between = self.loads.connectors[i].between;
+            between.measure(self.mech, &motion.q, &motion.qd, &motion.qdd)
+        };
         self.cols
             .iter()
             .map(|(_, source)| match *source {
@@ -265,6 +305,8 @@ impl ForceColumns {
                 ForceSource::Power(i) => state.power[i],
                 ForceSource::Reaction(id) => state.reactions[id.0],
                 ForceSource::Normal(nr) => forces.stress(step, nr, 0).unwrap_or(0.0),
+                ForceSource::Extent(i) => extent(i).map_or(0.0, |m| m.value),
+                ForceSource::Connector(i) => state.connectors[i],
             })
             .collect()
     }
@@ -313,7 +355,7 @@ fn write_csv(
             }
         }
         if let Some((columns, ft)) = forces {
-            for v in columns.values(ft, step) {
+            for v in columns.values(state, ft, step) {
                 row.push_str(&format!(",{v:.12e}"));
             }
         }
@@ -331,7 +373,7 @@ enum Outcome {
 }
 
 fn check_command(dir: &Path) -> Result<ExitCode> {
-    let mut files = sam_files(dir)?;
+    let mut files = project_files(dir)?;
     files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
 
     let stdout = io::stdout();
@@ -378,23 +420,23 @@ fn check_command(dir: &Path) -> Result<ExitCode> {
     })
 }
 
-/// Lists the entries of `dir` (non-recursive) whose extension is `sam`,
-/// compared case-insensitively. Only directories are skipped; an entry whose
+/// Lists the entries of `dir` (non-recursive) whose extension is `sam` or
+/// `mcraft`, compared case-insensitively. Only directories are skipped; an entry whose
 /// file type cannot be read is kept, so that reading it reports a FAILED line
 /// instead of vanishing silently.
-fn sam_files(dir: &Path) -> Result<Vec<PathBuf>> {
+fn project_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let entries =
         fs::read_dir(dir).with_context(|| format!("cannot read directory {}", dir.display()))?;
     let mut files = Vec::new();
     for entry in entries {
         let entry = entry.with_context(|| format!("cannot list directory {}", dir.display()))?;
         let path = entry.path();
-        let is_sam = path
+        let is_project = path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("sam"));
+            .is_some_and(|e| e.eq_ignore_ascii_case("sam") || e.eq_ignore_ascii_case("mcraft"));
         let is_dir = matches!(entry.file_type(), Ok(ft) if ft.is_dir());
-        if is_sam && !is_dir {
+        if is_project && !is_dir {
             files.push(path);
         }
     }
@@ -403,11 +445,15 @@ fn sam_files(dir: &Path) -> Result<Vec<PathBuf>> {
 
 /// Import, kinematics and kinetostatics; `OK` only when all three succeed.
 fn classify(bytes: &[u8]) -> Outcome {
-    let project = match import_project(bytes) {
-        Err(ImportError::Sam(SamError::Unsupported { what, line })) => {
-            return Outcome::Unsupported(format!("{what} at line {line}"));
+    let project = match read_project(bytes) {
+        Err(err) => {
+            return match err.downcast_ref() {
+                Some(ImportError::Sam(SamError::Unsupported { what, line })) => {
+                    Outcome::Unsupported(format!("{what} at line {line}"))
+                }
+                _ => Outcome::Failed(err.to_string()),
+            };
         }
-        Err(err) => return Outcome::Failed(err.to_string()),
         Ok(project) => project,
     };
     let traj = match analyze(&project.mechanism) {

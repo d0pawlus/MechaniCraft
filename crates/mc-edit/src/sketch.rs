@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::connector::{Connector, Torque};
 use crate::gear::Gear;
+use crate::lines::MAX_LINES;
 use crate::study::Study;
 use crate::track::Track;
 
@@ -69,6 +70,8 @@ pub enum EditError {
     UnknownTrack(u32),
     #[error("a gear needs two nodes, or a node and a link to roll on")]
     GearNeedsTarget,
+    #[error("the drawing has more than {MAX_LINES} lines: keep only the lines of the links")]
+    TooManyLines,
     #[error("links {0} and {1} do not meet at a node")]
     NotAdjacent(u32, u32),
 }

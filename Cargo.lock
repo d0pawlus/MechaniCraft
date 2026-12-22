@@ -1346,6 +1346,7 @@ dependencies = [
  "egui_kittest",
  "egui_plot",
  "js-sys",
+ "mc-dxf",
  "mc-edit",
  "mc-kineto",
  "mc-opt",
@@ -1367,6 +1368,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "mc-core",
+ "mc-edit",
  "mc-kineto",
  "mc-samfile",
  "tempfile",
@@ -1379,6 +1381,13 @@ dependencies = [
  "approx",
  "mc-motion",
  "nalgebra",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mc-dxf"
+version = "0.1.0"
+dependencies = [
  "thiserror 2.0.21",
 ]
 
@@ -1453,6 +1462,7 @@ version = "0.1.0"
 dependencies = [
  "approx",
  "mc-core",
+ "mc-dxf",
  "mc-kineto",
  "mc-samfile",
  "thiserror 2.0.21",

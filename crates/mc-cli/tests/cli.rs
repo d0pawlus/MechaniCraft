@@ -477,3 +477,45 @@ fn check_runs_kinetostatics() {
     assert!(stdout.contains("UNSUPPORTED"), "stdout = {stdout}");
     assert!(stdout.contains("torque"), "stdout = {stdout}");
 }
+
+/// Four-bar linkage with a spring between nodes 2 and 4, made by the editor.
+fn four_bar_with_spring() -> String {
+    use mc_edit::{End, LinkShape, Sketch, to_json};
+    let mut s = Sketch::default();
+    let beam = LinkShape::Beam;
+    s.add_link(beam, End::Point([0.0, 0.0]), End::Point([0.0, 0.1]))
+        .unwrap();
+    s.add_link(beam, End::Node(2), End::Point([0.35, 0.25]))
+        .unwrap();
+    s.add_link(beam, End::Node(3), End::Point([0.4, 0.0]))
+        .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.set_support(4, true, true).unwrap();
+    s.add_drive(1).unwrap();
+    s.add_connector(End::Node(2), End::Node(4)).unwrap();
+    to_json(&s)
+}
+
+#[test]
+fn native_projects_are_analysed_with_their_connectors() {
+    let dir = TempDir::new().unwrap();
+    write_file(dir.path(), "bar.mcraft", &four_bar_with_spring());
+    let file = dir.path().join("bar.mcraft");
+    let out = run(&["analyze", file.to_str().unwrap(), "--forces"]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    let text = stdout_of(&out);
+    let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split(',').collect()).collect();
+    let spring = rows[0].iter().position(|c| c.starts_with('E')).unwrap();
+    assert!(rows[0][spring + 1].starts_with('F'), "{:?}", rows[0]);
+    // Distance of (0, 0.1) from (0.4, 0).
+    let length: f64 = rows[1][spring].parse().unwrap();
+    assert!((length - 0.4f64.hypot(0.1)).abs() < 1e-9);
+
+    let plain = run(&["analyze", file.to_str().unwrap()]);
+    assert_eq!(stdout_of(&plain).lines().count(), rows.len());
+    let check = run(&["check", dir.path().to_str().unwrap()]);
+    assert!(stdout_of(&check).contains("OK  bar.mcraft"));
+    write_file(dir.path(), "bad.mcraft", "{}");
+    let check = run(&["check", dir.path().to_str().unwrap()]);
+    assert!(stdout_of(&check).contains("FAILED  bad.mcraft"));
+}

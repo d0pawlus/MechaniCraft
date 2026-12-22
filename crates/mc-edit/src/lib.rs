@@ -10,6 +10,7 @@ mod connector;
 mod editor;
 mod format;
 mod gear;
+mod lines;
 mod ops;
 mod sketch;
 mod study;
@@ -20,6 +21,7 @@ pub use connector::{Between, Connector, ConnectorLaw, Torque};
 pub use editor::{Editor, MergeKey};
 pub use format::{FormatError, from_json, to_json};
 pub use gear::{Gear, Mesh, Shaft, Wheel};
+pub use lines::MAX_LINES;
 pub use ops::{Drive, DriveKind, End};
 pub use sketch::{
     Angle, Coupling, EditError, Force, ForceBy, Gravity, Input, Law, Link, LinkShape, MAX_PARTS,
