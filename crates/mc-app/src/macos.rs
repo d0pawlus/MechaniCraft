@@ -10,6 +10,7 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuItem,
+    NSRequestUserAttentionType,
 };
 use objc2_foundation::NSString;
 
@@ -71,6 +72,9 @@ extern "C-unwind" fn should_terminate(
         #[allow(deprecated)] // The replacement needs macOS 14.
         app.activateIgnoringOtherApps(true);
         window.makeKeyAndOrderFront(None);
+        // macOS may refuse to activate an application that is in the background.
+        window.orderFrontRegardless();
+        app.requestUserAttention(NSRequestUserAttentionType::CriticalRequest);
         window.performClose(None);
     }
     NSApplicationTerminateReply::TerminateCancel
