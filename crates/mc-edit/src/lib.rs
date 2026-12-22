@@ -9,6 +9,7 @@ mod canvas;
 mod connector;
 mod editor;
 mod format;
+mod gear;
 mod ops;
 mod sketch;
 
@@ -16,6 +17,7 @@ pub use canvas::{Canvas, DraftKind, Selection, Snap, Tool};
 pub use connector::{Between, Connector, ConnectorLaw, Torque};
 pub use editor::{Editor, MergeKey};
 pub use format::{FormatError, from_json, to_json};
+pub use gear::{Gear, Mesh, Shaft, Wheel};
 pub use ops::{Drive, DriveKind, End};
 pub use sketch::{
     Angle, Coupling, EditError, Force, ForceBy, Gravity, Input, Law, Link, LinkShape, MAX_PARTS,

@@ -4,13 +4,13 @@ use std::hash::Hash;
 
 use eframe::egui::{self, CursorIcon, DragValue, PointerButton, Sense, Stroke};
 use mc_edit::{
-    Between, DraftKind, EditError, Gravity, LinkShape, MergeKey, Selection, Sketch, Snap, Status,
-    Tool,
+    Between, DraftKind, EditError, Gravity, LinkShape, MergeKey, Mesh, Selection, Sketch, Snap,
+    Status, Tool,
 };
-use mc_view::{Bounds, Camera};
+use mc_view::{BeltKind, Bounds, Camera};
 
 use crate::app::ViewerApp;
-use crate::canvas::{self, Symbol, to_model, to_pos};
+use crate::canvas::{self, Symbol, WheelMark, to_model, to_pos};
 
 /// Distance at which the pointer hits nodes and links, in points.
 const HIT_RADIUS: f64 = 10.0;
@@ -27,7 +27,7 @@ const EARTH_GRAVITY: Gravity = Gravity {
     angle: -std::f64::consts::FRAC_PI_2,
 };
 
-const TOOLS: [(Tool, &str, &str); 6] = [
+const TOOLS: [(Tool, &str, &str); 7] = [
     (
         Tool::Select,
         "Select",
@@ -47,6 +47,11 @@ const TOOLS: [(Tool, &str, &str); 6] = [
         Tool::Spring,
         "Spring",
         "Drag between two nodes, or from a node to a fixed point. Damper, friction, gas spring and sensor are in its properties.",
+    ),
+    (
+        Tool::Gear,
+        "Gear",
+        "Drag between the centres of two gears, or from the centre of one to the link it rolls on. Belts are in its properties.",
     ),
     (
         Tool::Support,
@@ -105,6 +110,7 @@ impl ViewerApp {
             Some(Selection::Connector(nr)) => {
                 ui.push_id(("connector", nr), |ui| self.connector_panel(ui, nr))
             }
+            Some(Selection::Gear(nr)) => ui.push_id(("gear", nr), |ui| self.gear_panel(ui, nr)),
             None => ui.push_id("project", |ui| self.project_panel(ui)),
         };
     }
@@ -149,6 +155,8 @@ impl ViewerApp {
         self.force_panel(ui, nr);
         let connectors = self.editor.sketch().connectors_of_node(nr);
         self.connector_list(ui, &connectors);
+        let gears = self.editor.sketch().gears_of_node(nr);
+        self.gear_list(ui, &gears);
         self.delete_button(ui);
     }
 
@@ -197,6 +205,8 @@ impl ViewerApp {
         ui.separator();
         self.torque_panel(ui, nr);
         self.rotary_panel(ui, nr);
+        let racks = self.editor.sketch().racks_on_link(nr);
+        self.gear_list(ui, &racks);
         self.delete_button(ui);
     }
 
@@ -268,8 +278,15 @@ impl ViewerApp {
         }
         let (origin, size) = canvas::area(rect);
         let mut camera = self.camera.unwrap_or_else(|| {
-            let nodes = self.editor.sketch().nodes.iter().map(|n| n.pos());
-            Camera::fit(Bounds::around(nodes), size, 2.0 * canvas::MARGIN)
+            let sketch = self.editor.sketch();
+            let nodes = sketch.nodes.iter().map(|n| n.pos());
+            let circles = sketch.gears.iter().flat_map(|g| sketch.gear_circles(g.nr));
+            let rims = circles.flat_map(|([x, y], r)| [[x - r, y - r], [x + r, y + r]]);
+            Camera::fit(
+                Bounds::around(nodes.chain(rims)),
+                size,
+                2.0 * canvas::MARGIN,
+            )
         });
 
         self.move_view(ui, &response, &mut camera);
@@ -338,7 +355,7 @@ impl ViewerApp {
             ui.ctx().set_cursor_icon(match self.canvas.tool {
                 Tool::Select if self.panning => CursorIcon::Grabbing,
                 Tool::Select => CursorIcon::Default,
-                Tool::Beam | Tool::Slider | Tool::Spring => CursorIcon::Crosshair,
+                Tool::Beam | Tool::Slider | Tool::Spring | Tool::Gear => CursorIcon::Crosshair,
                 Tool::Support | Tool::Drive => CursorIcon::PointingHand,
             });
         }
@@ -386,6 +403,25 @@ impl ViewerApp {
                 _ => {}
             }
         }
+        for gear in &sketch.gears {
+            let color = if selected == Some(Selection::Gear(gear.nr)) {
+                accent
+            } else {
+                faint
+            };
+            let circles = sketch.gear_circles(gear.nr).into_iter();
+            let marks = circles.map(|(c, r)| WheelMark {
+                center: pos(c),
+                radius: pos([c[0] + r, c[1]]).x - pos(c).x,
+                turned: 0.0,
+            });
+            let belt = match gear.mesh {
+                Mesh::Belt { crossed: true, .. } => Some(BeltKind::Crossed),
+                Mesh::Belt { .. } => Some(BeltKind::Open),
+                Mesh::Gear { .. } | Mesh::Rack { .. } => None,
+            };
+            canvas::paint_gear(painter, &marks.collect::<Vec<_>>(), belt, color);
+        }
         for input in &sketch.inputs {
             let positive = input.motion.iter().map(|s| s.travel).sum::<f64>() >= 0.0;
             if let Some([a, b]) = sketch.link_ends(input.element) {
@@ -404,6 +440,9 @@ impl ViewerApp {
                     painter.line_segment([a, b], Stroke::new(canvas::link_width(shape), color));
                 }
                 DraftKind::Spring => canvas::paint_connector(painter, a, b, Symbol::Spring, color),
+                DraftKind::Gear => {
+                    painter.line_segment([a, b], Stroke::new(1.5, color));
+                }
             }
         }
         for node in &sketch.nodes {

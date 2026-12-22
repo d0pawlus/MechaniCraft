@@ -154,10 +154,79 @@ fn rotation_mode(mech: &Mechanism, a: CoordId, b: CoordId, x: &[f64]) -> ModeEva
     }
 }
 
+/// Modes of a pair of wheels. The first makes `line` follow the direction of
+/// the line of centres: unlike `atan2` it does not jump after half a turn, so
+/// a planet can circle its sun any number of times. The second is rolling
+/// without slip, as a length.
+fn gear_modes(
+    mech: &Mechanism,
+    span: &Span,
+    [p, q]: [[CoordId; 2]; 2],
+    [a, b, line]: [CoordId; 3],
+    radii: [f64; 2],
+    same_way: bool,
+    x: &[f64],
+) -> Vec<ModeEval> {
+    let turn = |id: CoordId| x[id.0] - mech.coords[id.0].value0;
+    let r1 = radii[0];
+    let r2 = if same_way { -radii[1] } else { radii[1] };
+    let mut rolling = Vec::with_capacity(3);
+    add_grad(&mut rolling, a, r1);
+    add_grad(&mut rolling, b, r2);
+    add_grad(&mut rolling, line, -r1 - r2);
+    vec![
+        bending_mode(mech, span, p, q, line, x),
+        ModeEval {
+            value: r1 * (turn(a) - turn(line)) + r2 * (turn(b) - turn(line)),
+            grad: rolling,
+            conv: 0.0,
+        },
+    ]
+}
+
+/// Rolling of a wheel on a line: with `s` the position of the wheel along the
+/// line and `h` its initial height above it, `s + h·(wheel − line)` stays
+/// constant.
+fn rack_mode(
+    mech: &Mechanism,
+    [p, q]: [[CoordId; 2]; 2],
+    [a, b]: [CoordId; 2],
+    direction: f64,
+    x: &[f64],
+    xd: &[f64],
+) -> ModeEval {
+    let v0 = |id: CoordId| mech.coords[id.0].value0;
+    let turn = |id: CoordId| x[id.0] - v0(id);
+    let from_line = |v: &dyn Fn(CoordId) -> f64| [v(p[0]) - v(q[0]), v(p[1]) - v(q[1])];
+    let along = |[sin, cos]: [f64; 2], d: [f64; 2]| cos * d[0] + sin * d[1];
+    let above = |[sin, cos]: [f64; 2], d: [f64; 2]| cos * d[1] - sin * d[0];
+    let start: [f64; 2] = direction.sin_cos().into();
+    let now: [f64; 2] = (direction + turn(b)).sin_cos().into();
+    let d0 = from_line(&v0);
+    let d = from_line(&|id| x[id.0]);
+    let dd = from_line(&|id| xd[id.0]);
+    let height = above(start, d0);
+    let mut grad = Vec::with_capacity(6);
+    let [sin, cos] = now;
+    add_grad(&mut grad, p[0], cos);
+    add_grad(&mut grad, p[1], sin);
+    add_grad(&mut grad, q[0], -cos);
+    add_grad(&mut grad, q[1], -sin);
+    add_grad(&mut grad, a, height);
+    add_grad(&mut grad, b, above(now, d) - height);
+    let spin = xd[b.0];
+    ModeEval {
+        value: along(now, d) - along(start, d0) + height * (turn(a) - turn(b)),
+        grad,
+        conv: 2.0 * spin * above(now, dd) - spin * spin * along(now, d),
+    }
+}
+
 /// Evaluates all deformation modes of `el` at position `q` and velocity `qd`.
 ///
 /// Beams and sliders return three modes (length, bending at node 1, bending
-/// at node 2); hinges and rotational motors return one. `q` and `qd` are
+/// at node 2); hinges, rotational motors and racks return one, gears two
+/// (line of centres, rolling). `q` and `qd` are
 /// indexed by [`CoordId`] and must satisfy `q.len() == qd.len() ==
 /// mech.coords.len()`; [`crate::analyze`] validates the model but this
 /// function does not check lengths.
@@ -174,6 +243,33 @@ pub fn element_modes(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> V
         ElementKind::Hinge { a, b, .. } | ElementKind::RotMotor { a, b, .. } => {
             vec![rotation_mode(mech, *a, *b, q)]
         }
+        ElementKind::Gear {
+            p,
+            q: qn,
+            a,
+            b,
+            line,
+            radii,
+            same_way,
+        } => {
+            let span = Span::new(mech, *p, *qn, q, qd);
+            gear_modes(
+                mech,
+                &span,
+                [*p, *qn],
+                [*a, *b, *line],
+                *radii,
+                *same_way,
+                q,
+            )
+        }
+        ElementKind::Rack {
+            p,
+            q: qn,
+            a,
+            b,
+            direction,
+        } => vec![rack_mode(mech, [*p, *qn], [*a, *b], *direction, q, qd)],
     }
 }
 
@@ -181,8 +277,7 @@ pub fn element_modes(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> V
 ///
 /// `value = atan2(d)` (not wrapped relative to the initial angle), `grad` is
 /// the gradient of the angle over the four node coordinates and `conv` is
-/// `qd^T (d2 alpha / dq2) qd`. Returns `None` for hinges and rotational
-/// motors, which have no line.
+/// `qd^T (d2 alpha / dq2) qd`. Returns `None` for other elements.
 pub fn line_angle(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> Option<ModeEval> {
     match &el.kind {
         ElementKind::Beam { p, q: qn, .. } | ElementKind::Slider { p, q: qn, .. } => {
@@ -195,7 +290,7 @@ pub fn line_angle(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> Opti
                 conv: span.conv_alpha(),
             })
         }
-        ElementKind::Hinge { .. } | ElementKind::RotMotor { .. } => None,
+        _ => None,
     }
 }
 
@@ -206,7 +301,7 @@ pub fn line_angle(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> Opti
 /// targets the element; otherwise a slider leaves it `Free` and a beam holds it
 /// `Rigid`. Hinge and motor mode 0: an input takes precedence over
 /// `fixed` (`Driven(i)`), then `fixed` gives `Rigid`, else `Free`. All
-/// remaining beam and slider modes are `Rigid`.
+/// remaining modes are `Rigid`.
 pub fn mode_roles(mech: &Mechanism) -> Vec<(usize, usize, ModeRole)> {
     let mut roles = Vec::new();
     for (idx, el) in mech.elements.iter().enumerate() {
@@ -232,6 +327,11 @@ pub fn mode_roles(mech: &Mechanism) -> Vec<(usize, usize, ModeRole)> {
                 };
                 roles.push((idx, 0, role));
             }
+            ElementKind::Gear { .. } => {
+                roles.push((idx, 0, ModeRole::Rigid));
+                roles.push((idx, 1, ModeRole::Rigid));
+            }
+            ElementKind::Rack { .. } => roles.push((idx, 0, ModeRole::Rigid)),
         }
     }
     roles
@@ -278,7 +378,11 @@ mod tests {
             .angle(4, 0.5, false)
             .beam(1, 1, 2, 1, 2)
             .slider(2, 2, 3, 3, 4)
-            .hinge(3, 2, 3, false);
+            .hinge(3, 2, 3, false)
+            .gear(4, [1, 2], [1, 3], [0.1, 0.25], false)
+            .gear(5, [2, 3], [2, 4], [0.3, 0.1], true)
+            .rack(6, [3, 1], [4, 1], 0.7)
+            .rack(7, [3, 2], [1, 2], -2.5);
         b.build().unwrap()
     }
 
@@ -423,9 +527,6 @@ mod tests {
             for el in &mech.elements {
                 let la = line_angle(&mech, el, &q, &qd);
                 match &el.kind {
-                    ElementKind::Hinge { .. } | ElementKind::RotMotor { .. } => {
-                        assert!(la.is_none());
-                    }
                     ElementKind::Beam { p, q: qn, .. } | ElementKind::Slider { p, q: qn, .. } => {
                         let la = la.unwrap();
                         let bend = &element_modes(&mech, el, &q, &qd)[1];
@@ -439,6 +540,7 @@ mod tests {
                         }
                         assert!((la.conv + bend.conv).abs() < 1e-15);
                     }
+                    _ => assert!(la.is_none()),
                 }
             }
         }

@@ -8,6 +8,7 @@ mod app;
 mod canvas;
 mod edit_ui;
 mod files;
+mod gear_ui;
 mod load_ui;
 mod motion_ui;
 mod table_ui;

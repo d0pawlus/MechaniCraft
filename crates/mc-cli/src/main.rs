@@ -223,6 +223,7 @@ impl ForceColumns {
                 CoordLabel::NodeX(nr) => node_cols.push((nr, 0, CoordId(idx))),
                 CoordLabel::NodeY(nr) => node_cols.push((nr, 1, CoordId(idx))),
                 CoordLabel::Angle(nr) => angle_cols.push((nr, CoordId(idx))),
+                CoordLabel::Internal(_) => {}
             }
         }
         node_cols.sort_unstable_by_key(|&(nr, axis, _)| (nr, axis));

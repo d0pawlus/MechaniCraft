@@ -7,6 +7,7 @@ Współczesne, wieloplatformowe narzędzie w Ruście do analizy i (docelowo) syn
 ## Stan: faza 5, elementy i prawa ruchu
 - Prawa ruchu: stała prędkość, harmoniczne, cykloidalne, wielomian 3-4-5, trapezowe, splajn przez punkty i plik ruchu (`t u` albo `t u v a` w SI). Ruch składa się z dowolnej liczby części, panel napędu pokazuje podgląd przebiegu.
 - Sprężyny liniowe, nieliniowe (z tablicy) i gazowe, tłumiki, tarcie i czujniki: między dwoma węzłami albo jako obrotowe w przegubie. Nie zmieniają ruchu, tylko siły napędu; długość, prędkość i siła każdego elementu mają własny wykres.
+- Koła zębate (także wewnętrzne), pasy (także skrzyżowane) i zębatki, w tym przekładnie obiegowe z dowolną liczbą obrotów. Element pilnuje przełożenia; odległość osi muszą utrzymać człony albo podpory.
 - Siły na węzłach i momenty na członach z edytowalnych tabel, zależne od czasu albo położenia węzła.
 
 Faza 4:

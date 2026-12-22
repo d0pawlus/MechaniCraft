@@ -55,7 +55,7 @@ impl Document {
             .coords
             .iter()
             .enumerate()
-            .filter(|(_, c)| !c.fixed)
+            .filter(|(_, c)| !c.fixed && !matches!(c.label, CoordLabel::Internal(_)))
             .flat_map(|(i, _)| {
                 Derivative::ALL.map(|derivative| Channel::Coord {
                     id: CoordId(i),
@@ -123,6 +123,7 @@ impl Document {
                     Some(CoordLabel::NodeX(nr)) => format!("x{nr}"),
                     Some(CoordLabel::NodeY(nr)) => format!("y{nr}"),
                     Some(CoordLabel::Angle(nr)) => format!("A{nr}"),
+                    Some(CoordLabel::Internal(nr)) => format!("I{nr}"),
                     None => format!("?{}", id.0),
                 };
                 format!("{name}{}", derivative.suffix())

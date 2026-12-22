@@ -4,6 +4,7 @@ use mc_core::{CoordId, CoordLabel, ElementKind, Mechanism, Trajectory};
 use mc_kineto::{Between, Connector};
 
 use crate::document::Document;
+use crate::gears::poses;
 
 /// A node with its coordinates and supports.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -94,7 +95,7 @@ impl Scene {
                         fixed_y: mech.coords[y.0].fixed,
                     })
                 }
-                CoordLabel::NodeY(_) | CoordLabel::Angle(_) => None,
+                _ => None,
             })
             .collect();
         nodes.sort_by_key(|n| n.nr);
@@ -107,7 +108,7 @@ impl Scene {
                 let (kind, p, q) = match &e.kind {
                     ElementKind::Beam { p, q, .. } => (LinkKind::Beam, *p, *q),
                     ElementKind::Slider { p, q, .. } => (LinkKind::Slider, *p, *q),
-                    ElementKind::Hinge { .. } | ElementKind::RotMotor { .. } => return None,
+                    _ => return None,
                 };
                 Some(SceneLink {
                     element_nr: e.nr,
@@ -123,8 +124,17 @@ impl Scene {
     }
 }
 
-/// Rectangle containing every node of `scene` in every state of `traj`.
-pub(crate) fn trajectory_bounds(scene: &Scene, traj: &Trajectory) -> Option<Bounds> {
+/// Rectangle containing every node of `scene` and every wheel of `mech` in
+/// every state of `traj`.
+pub(crate) fn trajectory_bounds(
+    mech: &Mechanism,
+    scene: &Scene,
+    traj: &Trajectory,
+) -> Option<Bounds> {
+    let wheels = traj.states.iter().flat_map(|s| poses(mech, &s.q));
+    let rims: Vec<_> = wheels
+        .flat_map(|g| g.corners().collect::<Vec<_>>())
+        .collect();
     Bounds::around(
         traj.states
             .iter()
@@ -134,6 +144,7 @@ pub(crate) fn trajectory_bounds(scene: &Scene, traj: &Trajectory) -> Option<Boun
                     .iter()
                     .filter_map(move |n| point(&s.q, [n.x, n.y]))
             })
+            .chain(rims)
             .filter(|p| p[0].is_finite() && p[1].is_finite()),
     )
 }
@@ -183,7 +194,7 @@ impl Document {
             .collect()
     }
 
-    /// Rectangle containing every node in every frame; `None` without nodes
+    /// Rectangle containing every node and wheel in every frame; `None` without nodes
     /// or states. Computed once when the document is loaded.
     pub fn bounds(&self) -> Option<Bounds> {
         self.bounds

@@ -183,7 +183,7 @@ impl Loads {
             let is_slider = match &element.kind {
                 ElementKind::Beam { .. } => false,
                 ElementKind::Slider { .. } => true,
-                ElementKind::Hinge { .. } | ElementKind::RotMotor { .. } => {
+                _ => {
                     return Err(LoadError::NotABeamOrSlider(ei.element));
                 }
             };

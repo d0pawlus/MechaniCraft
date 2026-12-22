@@ -24,6 +24,9 @@ pub enum CoordLabel {
     NodeX(u32),
     NodeY(u32),
     Angle(u32),
+    /// Auxiliary unknown of the element with this number, of no interest
+    /// outside the solver.
+    Internal(u32),
 }
 
 /// One coordinate of the mechanism with its initial value.
@@ -59,6 +62,61 @@ pub enum ElementKind {
         b: CoordId,
         fixed: bool,
     },
+    /// Two wheels rolling on each other, or joined by a belt. It keeps the
+    /// ratio of their rotations against the line of centres, but not their
+    /// distance.
+    Gear {
+        p: [CoordId; 2],
+        q: [CoordId; 2],
+        /// Rotation of the wheel at `p` and of the one at `q`.
+        a: CoordId,
+        b: CoordId,
+        /// Rotation of the line of centres, counted over any number of turns.
+        line: CoordId,
+        radii: [f64; 2],
+        /// Whether both wheels turn the same way: internal gears and open belts.
+        same_way: bool,
+    },
+    /// A wheel at `p` with angle `a` rolling on a straight line through `q`
+    /// that turns with angle `b`. The radius is the initial distance.
+    Rack {
+        p: [CoordId; 2],
+        q: [CoordId; 2],
+        a: CoordId,
+        b: CoordId,
+        /// Initial direction of the line in radians.
+        direction: f64,
+    },
+}
+
+impl ElementKind {
+    /// Coordinates the element refers to.
+    pub fn coords(&self) -> Vec<CoordId> {
+        match self {
+            Self::Beam { p, q, a, b }
+            | Self::Slider { p, q, a, b }
+            | Self::Rack { p, q, a, b, .. } => {
+                vec![p[0], p[1], q[0], q[1], *a, *b]
+            }
+            Self::Gear {
+                p, q, a, b, line, ..
+            } => vec![p[0], p[1], q[0], q[1], *a, *b, *line],
+            Self::Hinge { a, b, .. } | Self::RotMotor { a, b, .. } => vec![*a, *b],
+        }
+    }
+
+    /// Whether an input can act on the element.
+    pub fn is_drivable(&self) -> bool {
+        !matches!(self, Self::Gear { .. } | Self::Rack { .. })
+    }
+
+    fn is_finite(&self) -> bool {
+        match self {
+            Self::Gear { radii, .. } => radii.iter().all(|r| r.is_finite() && *r > 0.0),
+            Self::Rack { direction, .. } => direction.is_finite(),
+            _ => true,
+        }
+    }
 }
 
 /// A numbered element of the mechanism.
@@ -113,16 +171,12 @@ impl Mechanism {
             if !seen.insert(el.nr) {
                 return Err(ModelError::DuplicateElement(el.nr));
             }
-            let ids: Vec<CoordId> = match &el.kind {
-                ElementKind::Beam { p, q, a, b } | ElementKind::Slider { p, q, a, b } => {
-                    vec![p[0], p[1], q[0], q[1], *a, *b]
-                }
-                ElementKind::Hinge { a, b, .. } | ElementKind::RotMotor { a, b, .. } => {
-                    vec![*a, *b]
-                }
-            };
+            let ids = el.kind.coords();
             if ids.iter().any(|id| id.0 >= self.coords.len()) {
                 return Err(ModelError::InvalidCoordId { element: el.nr });
+            }
+            if !el.kind.is_finite() {
+                return Err(ModelError::BadGear(el.nr));
             }
         }
         let mut driven = HashSet::new();
@@ -132,6 +186,10 @@ impl Mechanism {
             }
             if !driven.insert(input.element_nr) {
                 return Err(ModelError::DuplicateInput(input.element_nr));
+            }
+            let target = self.elements.iter().find(|e| e.nr == input.element_nr);
+            if target.is_some_and(|e| !e.kind.is_drivable()) {
+                return Err(ModelError::NotDrivable(input.element_nr));
             }
         }
         Ok(())
@@ -164,6 +222,12 @@ pub enum ModelError {
     ZeroLengthBeam(u32),
     #[error("more than one input on element {0}")]
     DuplicateInput(u32),
+    #[error("element {0} cannot be driven")]
+    NotDrivable(u32),
+    #[error("gear {0} needs two different centres and radii above zero")]
+    BadGear(u32),
+    #[error("the wheel of rack {0} is centred on its line")]
+    WheelOnRack(u32),
     #[error("element {element} refers to a coordinate that does not exist")]
     InvalidCoordId { element: u32 },
     #[error("coordinate {0} has a non-finite initial value")]
@@ -208,6 +272,19 @@ enum ElementSpec {
         angles: [u32; 2],
         fixed: bool,
     },
+    Gear {
+        nr: u32,
+        nodes: [u32; 2],
+        angles: [u32; 2],
+        radii: [f64; 2],
+        same_way: bool,
+    },
+    Rack {
+        nr: u32,
+        nodes: [u32; 2],
+        angles: [u32; 2],
+        direction: f64,
+    },
 }
 
 impl ElementSpec {
@@ -216,13 +293,18 @@ impl ElementSpec {
             ElementSpec::Beam { nr, .. }
             | ElementSpec::Slider { nr, .. }
             | ElementSpec::Hinge { nr, .. }
-            | ElementSpec::RotMotor { nr, .. } => nr,
+            | ElementSpec::RotMotor { nr, .. }
+            | ElementSpec::Gear { nr, .. }
+            | ElementSpec::Rack { nr, .. } => nr,
         }
     }
 
     fn node_refs(&self) -> &[u32] {
         match self {
-            ElementSpec::Beam { nodes, .. } | ElementSpec::Slider { nodes, .. } => &nodes[..],
+            ElementSpec::Beam { nodes, .. }
+            | ElementSpec::Slider { nodes, .. }
+            | ElementSpec::Gear { nodes, .. }
+            | ElementSpec::Rack { nodes, .. } => &nodes[..],
             ElementSpec::Hinge { .. } | ElementSpec::RotMotor { .. } => &[],
         }
     }
@@ -232,7 +314,9 @@ impl ElementSpec {
             ElementSpec::Beam { angles, .. }
             | ElementSpec::Slider { angles, .. }
             | ElementSpec::Hinge { angles, .. }
-            | ElementSpec::RotMotor { angles, .. } => &angles[..],
+            | ElementSpec::RotMotor { angles, .. }
+            | ElementSpec::Gear { angles, .. }
+            | ElementSpec::Rack { angles, .. } => &angles[..],
         }
     }
 }
@@ -312,6 +396,45 @@ impl MechanismBuilder {
         self
     }
 
+    /// Declares a pair of wheels `nr` centred at nodes `n1`, `n2` that turn
+    /// with angles `a1`, `a2`, see [`ElementKind::Gear`].
+    pub fn gear(
+        &mut self,
+        nr: u32,
+        nodes: [u32; 2],
+        angles: [u32; 2],
+        radii: [f64; 2],
+        same_way: bool,
+    ) -> &mut Self {
+        self.elements.push(ElementSpec::Gear {
+            nr,
+            nodes,
+            angles,
+            radii,
+            same_way,
+        });
+        self
+    }
+
+    /// Declares a wheel centred at `nodes[0]` turning with `angles[0]` that
+    /// rolls on a line through `nodes[1]` turning with `angles[1]`, see
+    /// [`ElementKind::Rack`].
+    pub fn rack(
+        &mut self,
+        nr: u32,
+        nodes: [u32; 2],
+        angles: [u32; 2],
+        direction: f64,
+    ) -> &mut Self {
+        self.elements.push(ElementSpec::Rack {
+            nr,
+            nodes,
+            angles,
+            direction,
+        });
+        self
+    }
+
     /// Applies motion law `law` to element `element_nr`.
     pub fn input(&mut self, element_nr: u32, law: InputLaw) -> &mut Self {
         self.inputs.push(Input { element_nr, law });
@@ -384,16 +507,24 @@ impl MechanismBuilder {
 
     fn check_zero_length(&self) -> Result<(), ModelError> {
         for e in &self.elements {
-            let nodes = match e {
-                ElementSpec::Beam { nodes, .. } | ElementSpec::Slider { nodes, .. } => nodes,
-                ElementSpec::Hinge { .. } | ElementSpec::RotMotor { .. } => continue,
+            let &[n1, n2] = e.node_refs() else {
+                continue;
             };
             // References were validated above, so both lookups succeed.
-            if let (Some(p), Some(q)) = (self.node_spec(nodes[0]), self.node_spec(nodes[1])) {
-                let length = (q.x - p.x).hypot(q.y - p.y);
-                if length < ZERO_LENGTH_TOL {
-                    return Err(ModelError::ZeroLengthBeam(e.nr()));
+            let (Some(p), Some(q)) = (self.node_spec(n1), self.node_spec(n2)) else {
+                continue;
+            };
+            let d = [q.x - p.x, q.y - p.y];
+            let (distance, error) = match *e {
+                ElementSpec::Rack { nr, direction, .. } => {
+                    let (sin, cos) = direction.sin_cos();
+                    ((cos * d[1] - sin * d[0]).abs(), ModelError::WheelOnRack(nr))
                 }
+                ElementSpec::Gear { nr, .. } => (d[0].hypot(d[1]), ModelError::BadGear(nr)),
+                _ => (d[0].hypot(d[1]), ModelError::ZeroLengthBeam(e.nr())),
+            };
+            if distance < ZERO_LENGTH_TOL {
+                return Err(error);
             }
         }
         Ok(())
@@ -492,6 +623,45 @@ impl MechanismBuilder {
                     b: angle(nr, angles[1])?,
                     fixed,
                 },
+                ElementSpec::Gear {
+                    nr,
+                    nodes,
+                    angles,
+                    radii,
+                    same_way,
+                } => {
+                    let (p, q) = (node(nr, nodes[0])?, node(nr, nodes[1])?);
+                    let line = CoordId(coords.len());
+                    coords.push(Coord {
+                        label: CoordLabel::Internal(nr),
+                        value0: 0.0,
+                        fixed: false,
+                    });
+                    ElementKind::Gear {
+                        p: [p.0, p.1],
+                        q: [q.0, q.1],
+                        a: angle(nr, angles[0])?,
+                        b: angle(nr, angles[1])?,
+                        line,
+                        radii,
+                        same_way,
+                    }
+                }
+                ElementSpec::Rack {
+                    nr,
+                    nodes,
+                    angles,
+                    direction,
+                } => {
+                    let (p, q) = (node(nr, nodes[0])?, node(nr, nodes[1])?);
+                    ElementKind::Rack {
+                        p: [p.0, p.1],
+                        q: [q.0, q.1],
+                        a: angle(nr, angles[0])?,
+                        b: angle(nr, angles[1])?,
+                        direction,
+                    }
+                }
             };
             elements.push(Element { nr: e.nr(), kind });
         }

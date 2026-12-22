@@ -6,8 +6,8 @@ use approx::assert_abs_diff_eq;
 use mc_core::analyze;
 use mc_edit::{
     Between, Canvas, ConnectorLaw, Coupling, DriveKind, EditError, Editor, End, Force, ForceBy,
-    FormatError, Gravity, Law, LinkShape, MAX_PARTS, MAX_STEPS, Selection, Sketch, Snap, Status,
-    Step, Tool, from_json, to_json,
+    FormatError, Gravity, Law, LinkShape, MAX_PARTS, MAX_STEPS, Mesh, Selection, Shaft, Sketch,
+    Snap, Status, Step, Tool, from_json, to_json,
 };
 use mc_samfile::import_project;
 
@@ -55,6 +55,10 @@ fn assert_consistent(s: &Sketch) {
             || s.connectors
                 .iter()
                 .any(|c| matches!(c.between, Between::Angles(n) if n.contains(&a.nr)));
+        let used = used
+            || s.gears
+                .iter()
+                .any(|g| g.wheels().iter().any(|w| w.angle == a.nr));
         assert!(used, "angle {} is left over", a.nr);
     }
 }
@@ -850,4 +854,187 @@ fn bad_tables_are_rejected_with_their_owner() {
     let mut s = good;
     s.torques[0].rows.clear();
     assert!(matches!(s.compile(), Err(EditError::BadTorque(_))));
+}
+
+// --- gears, belts and racks ------------------------------------------------
+
+/// Rotation of the wheels of gear `nr` over the whole motion, in turns.
+fn wheel_turns(s: &Sketch, nr: u32) -> Vec<f64> {
+    assert_eq!(s.status(), Status::Ready);
+    let mech = s.compile().unwrap().mechanism;
+    let traj = analyze(&mech).unwrap();
+    assert!(traj.failure.is_none(), "{:?}", traj.failure);
+    let last = &traj.states.last().unwrap().q;
+    let wheels = s.gear(nr).unwrap().wheels();
+    let turn = |angle| {
+        let id = mech.angle(angle).unwrap().0;
+        (last[id] - mech.coords[id].value0) / TAU
+    };
+    wheels.iter().map(|w| turn(w.angle)).collect()
+}
+
+fn set_teeth(s: &mut Sketch, nr: u32, values: [f64; 2], inside: bool) {
+    s.edit_gear(nr, |g| {
+        if let Mesh::Gear {
+            teeth, internal, ..
+        } = &mut g.mesh
+        {
+            (*teeth, *internal) = (values, inside);
+        }
+    })
+    .unwrap();
+}
+
+/// Driven crank from a fixed node 1 to node 2, 0.3 long.
+fn crank() -> Sketch {
+    let mut s = Sketch::default();
+    let nr = s
+        .add_link(
+            LinkShape::Beam,
+            End::Point([0.0, 0.0]),
+            End::Point([0.3, 0.0]),
+        )
+        .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.add_drive(nr).unwrap();
+    s
+}
+
+#[test]
+fn planetary_gear_is_built_from_a_crank() {
+    let mut s = crank();
+    let nr = s.add_gear(1, 2).unwrap();
+    assert_consistent(&s);
+    assert_eq!(s.shaft(nr, 0), Some(Shaft::Free), "not on the carrier");
+    assert!(matches!(s.status(), Status::Loose { missing: 1, .. }));
+    s.set_shaft(nr, 0, Shaft::Ground).unwrap();
+    assert_consistent(&s);
+    set_teeth(&mut s, nr, [40.0, 20.0], false);
+    let turns = wheel_turns(&s, nr);
+    assert_abs_diff_eq!(turns[0], 0.0);
+    assert_abs_diff_eq!(turns[1], 3.0, epsilon = 1e-9);
+    let circles = s.gear_circles(nr);
+    assert_abs_diff_eq!(circles[0].1, 0.2, epsilon = 1e-12);
+    assert_abs_diff_eq!(circles[1].1, 0.1, epsilon = 1e-12);
+
+    // A ring around the same planet: held sun, so it turns by 1 + 40/80.
+    let ring = s.add_gear(1, 2).unwrap();
+    assert_eq!(s.shaft(ring, 1), Some(Shaft::Gear(nr)));
+    s.set_shaft(ring, 0, Shaft::Free).unwrap();
+    set_teeth(&mut s, ring, [80.0, 20.0], true);
+    assert_consistent(&s);
+    let turns = wheel_turns(&s, ring);
+    assert_abs_diff_eq!(turns[0], 1.5, epsilon = 1e-9);
+    assert_abs_diff_eq!(turns[1], 3.0, epsilon = 1e-9);
+}
+
+/// Two parallel cranks on fixed centres 0.5 apart, the first one driven.
+fn two_cranks() -> Sketch {
+    let mut s = crank();
+    s.add_link(
+        LinkShape::Beam,
+        End::Point([0.5, 0.0]),
+        End::Point([0.6, 0.0]),
+    )
+    .unwrap();
+    s.set_support(3, true, true).unwrap();
+    s
+}
+
+#[test]
+fn gears_and_belts_join_the_cranks_at_their_centres() {
+    let mut s = two_cranks();
+    let nr = s.add_gear(1, 3).unwrap();
+    assert_eq!(s.shaft(nr, 0), Some(Shaft::Link(1)));
+    set_teeth(&mut s, nr, [20.0, 40.0], false);
+    assert_abs_diff_eq!(wheel_turns(&s, nr)[1], -0.5, epsilon = 1e-9);
+
+    s.set_belt(nr, true).unwrap();
+    assert_abs_diff_eq!(wheel_turns(&s, nr)[1], 0.5, epsilon = 1e-9);
+    s.edit_gear(nr, |g| {
+        if let Mesh::Belt { crossed, .. } = &mut g.mesh {
+            *crossed = true;
+        }
+    })
+    .unwrap();
+    assert_abs_diff_eq!(wheel_turns(&s, nr)[1], -0.5, epsilon = 1e-9);
+    assert_eq!(from_json(to_json(&s).as_bytes()).unwrap(), s);
+    assert_eq!(Sketch::from_project(&s.compile().unwrap()).gears, s.gears);
+
+    s.set_belt(nr, false).unwrap();
+    set_teeth(&mut s, nr, [30.0, 30.0], true);
+    assert_eq!(s.compile().unwrap_err(), EditError::BadTeeth(nr));
+}
+
+/// Driven crank 1 with a wheel on a rack that slides along x below it.
+fn rack_drive() -> (Sketch, u32) {
+    let mut s = crank();
+    let rack = s
+        .add_link(
+            LinkShape::Beam,
+            End::Point([-0.2, -0.1]),
+            End::Point([0.4, -0.1]),
+        )
+        .unwrap();
+    for node in [3, 4] {
+        s.set_support(node, false, true).unwrap();
+    }
+    let nr = s.add_rack(1, rack).unwrap();
+    (s, nr)
+}
+
+#[test]
+fn rack_moves_by_the_circumference() {
+    let (s, nr) = rack_drive();
+    assert_abs_diff_eq!(wheel_turns(&s, nr)[0], 1.0, epsilon = 1e-9);
+    let mech = s.compile().unwrap().mechanism;
+    let traj = analyze(&mech).unwrap();
+    let x = mech.node(3).unwrap().0.0;
+    let way = traj.states.last().unwrap().q[x] - traj.states[0].q[x];
+    assert_abs_diff_eq!(way, 0.1 * TAU, epsilon = 1e-9);
+    assert_eq!(Sketch::from_project(&s.compile().unwrap()).gears, s.gears);
+}
+
+#[test]
+fn deleting_things_takes_their_gears_along() {
+    let (mut s, _) = rack_drive();
+    s.delete_link(3).unwrap();
+    assert_consistent(&s);
+    assert!(s.gears.is_empty());
+
+    let mut s = two_cranks();
+    s.add_gear(1, 3).unwrap();
+    for delete in [
+        |s: &mut Sketch| s.delete_link(1),
+        |s: &mut Sketch| s.delete_node(3),
+        |s: &mut Sketch| s.delete_gear(4),
+    ] {
+        let mut s = s.clone();
+        delete(&mut s).unwrap();
+        assert_consistent(&s);
+        assert!(s.gears.is_empty());
+    }
+}
+
+#[test]
+fn gears_are_drawn_selected_and_deleted_with_the_pointer() {
+    let (mut s, nr) = rack_drive();
+    s.delete_gear(nr).unwrap();
+    let mut e = Editor::new(s).unwrap();
+    let mut c = with_tool(Tool::Gear);
+    draw(&mut c, &mut e, [0.0, 0.0], [0.05, -0.1]);
+    assert!(matches!(e.sketch().gears[0].mesh, Mesh::Rack { .. }));
+    let nr = e.sketch().gears[0].nr;
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Gear(nr)));
+
+    c.select(None);
+    c.click(&mut e, [-0.07, 0.07], SNAP).unwrap();
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Gear(nr)));
+    c.delete_selected(&mut e).unwrap();
+
+    // Nothing to roll on.
+    c.press(&e, [0.0, 0.0], SNAP);
+    let result = c.release(&mut e, [0.0, 0.5], SNAP);
+    assert_eq!(result, Err(EditError::GearNeedsTarget));
+    assert!(!c.press(&e, [0.0, 0.5], SNAP), "moves the view");
 }

@@ -273,3 +273,34 @@ fn unusable_connectors_are_rejected() {
     assert_eq!(taken.validate(&mech), Err(LoadError::DuplicateNumber(3)));
     assert!(!with(ConnectorLaw::Sensor, nodes).is_empty());
 }
+
+#[test]
+fn gears_pass_a_torque_on_with_their_ratio() {
+    let law = InputLaw {
+        segments: vec![Segment::linear(1.0, 20, 5.0)],
+    };
+    let mut b = MechanismBuilder::new();
+    b.node(1, 0.0, 0.0, true, true)
+        .node(2, 0.3, 0.0, true, true)
+        .angle(10, 0.0, true)
+        .angle(11, 0.0, false)
+        .angle(12, 0.0, false)
+        .rot_motor(1, 10, 11, false)
+        .gear(2, [1, 2], [11, 12], [0.1, 0.2], false)
+        .input(1, law);
+    let mech = b.build().unwrap();
+    let loads = Loads {
+        torques: vec![AngleTorque {
+            angle: 12,
+            arg: ForceArg::Time,
+            curve: Curve::new(vec![[0.0, 3.0]]).unwrap(),
+        }],
+        ..Loads::default()
+    };
+    let ft = kinetostatics(&mech, &loads, &analyze(&mech).unwrap()).unwrap();
+    assert!(ft.failure.is_none());
+    for s in &ft.states {
+        // The second wheel turns back at half speed, helped by its torque.
+        assert_abs_diff_eq!(s.driving[0], 1.5, epsilon = 1e-9);
+    }
+}
