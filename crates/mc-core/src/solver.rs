@@ -3,7 +3,7 @@
 use nalgebra::{DMatrix, DVector};
 use thiserror::Error;
 
-use crate::model::{Mechanism, ModelError};
+use crate::model::{ElementKind, Mechanism, ModelError};
 use crate::system::ModeSystem;
 
 /// Convergence threshold on the infinity norm of the residual.
@@ -12,6 +12,8 @@ const NEWTON_TOL: f64 = 1e-12;
 const MAX_ITERATIONS: usize = 50;
 /// Smallest singular value, relative to the largest, of a full-rank Jacobian.
 const RANK_TOL: f64 = 1e-10;
+/// Overrun of a track, relative to its length, that is rounding.
+const TRACK_END_TOL: f64 = 1e-9;
 
 /// Kinematic state at one time point. Vectors are indexed by `CoordId`.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +44,9 @@ pub enum SolveError {
     InputGridMismatch,
     #[error("singular Jacobian at step {step} (t = {t})")]
     Singular { step: usize, t: f64 },
+    /// A node ran over the end of its track.
+    #[error("the node ran off the end of track {element} at step {step} (t = {t})")]
+    OffTrack { element: u32, step: usize, t: f64 },
     #[error("no convergence at step {step} (t = {t}), residual {residual}")]
     NoConvergence { step: usize, t: f64, residual: f64 },
 }
@@ -172,6 +177,23 @@ pub fn check_start(mech: &Mechanism) -> Result<(), SolveError> {
     Ok(())
 }
 
+/// Every guided node must be between the ends of its track.
+fn check_tracks(mech: &Mechanism, q: &[f64], step: usize, t: f64) -> Result<(), SolveError> {
+    for el in &mech.elements {
+        if let ElementKind::Track { s, path, .. } = &el.kind {
+            let margin = TRACK_END_TOL * path.end();
+            if !(-margin..=path.end() + margin).contains(&q[s.0]) {
+                return Err(SolveError::OffTrack {
+                    element: el.nr,
+                    step,
+                    t,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn solve_step(
     problem: &ModeSystem,
     prev: Option<&State>,
@@ -197,6 +219,7 @@ fn solve_step(
 
     let [pos, vel, acc] = problem.targets(t);
     problem.newton(&mut q, &pos, step, t)?;
+    check_tracks(problem.mechanism(), &q, step, t)?;
 
     let zeros = vec![0.0; n];
     let jacobian = problem.assemble(&q, &zeros).jacobian;

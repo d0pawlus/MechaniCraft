@@ -758,3 +758,39 @@ fn gears_become_a_belt_in_the_panel() {
     press(&mut h, "Delete");
     assert!(h.state().editor.sketch().gears.is_empty());
 }
+
+// --- tracks ------------------------------------------------------------------
+
+/// Slider-crank whose rod end is guided by a horizontal track.
+fn draw_track(h: &mut Ui) {
+    press(h, "New");
+    drag(h, [-0.2, 0.0], [-0.2, 0.1]);
+    drag(h, [-0.2, 0.1], [0.1, 0.0]);
+    press(h, "Support");
+    click(h, [-0.2, 0.0]);
+    press(h, "Drive");
+    click(h, [-0.2, 0.05]);
+    press(h, "Track");
+    drag(h, [0.1, 0.0], [0.3, 0.0]);
+}
+
+#[test]
+fn bent_track_guides_the_rod_in_the_animation() {
+    let mut h = harness(ViewerApp::new());
+    draw_track(&mut h);
+    let nr = h.state().editor.sketch().tracks[0].nr;
+    press(&mut h, "Select");
+    drag(&mut h, [0.3, 0.0], [0.3, 0.1]);
+    let points = h.state().editor.sketch().track_points(nr);
+    assert!(points[2][1] > 0.05, "{points:?}");
+    press(&mut h, "Extend end");
+    assert_eq!(h.state().editor.sketch().track_points(nr).len(), 4);
+
+    press(&mut h, "View");
+    let doc = h.state().doc.as_ref().expect("runs");
+    assert_eq!(doc.warnings, Vec::<String>::new());
+    assert_eq!(doc.tracks(0), doc.tracks(60), "fixed to the ground");
+    let y = doc.channel_by_label("y3").expect("plotted");
+    let highest = doc.samples(y).iter().map(|p| p[1]).fold(0.0, f64::max);
+    assert!(highest > 1e-3, "{highest}");
+}

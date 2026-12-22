@@ -8,6 +8,7 @@
 use std::f64::consts::PI;
 
 use crate::model::{CoordId, Element, ElementKind, Mechanism};
+use crate::path::Path;
 
 /// How a deformation mode is constrained by the mechanism definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,11 +223,55 @@ fn rack_mode(
     }
 }
 
+/// Distance of node `p` from its place on the curve, in x and y.
+fn track_modes(
+    mech: &Mechanism,
+    p: [CoordId; 2],
+    body: Option<([CoordId; 2], CoordId)>,
+    s: CoordId,
+    path: &Path,
+    x: &[f64],
+    xd: &[f64],
+) -> Vec<ModeEval> {
+    let v0 = |id: CoordId| mech.coords[id.0].value0;
+    // The ground is a body at the origin that never moves.
+    let (origin0, origin, turn, spin) = body.map_or(([0.0; 2], [0.0; 2], 0.0, 0.0), |(q, a)| {
+        let now = [x[q[0].0], x[q[1].0]];
+        (q.map(v0), now, x[a.0] - v0(a), xd[a.0])
+    });
+    let (sin, cos) = turn.sin_cos();
+    let rotated = |d: [f64; 2]| [cos * d[0] - sin * d[1], sin * d[0] + cos * d[1]];
+    let [c, dc, ddc] = path.eval(x[s.0]);
+    let arm = rotated([c[0] - origin0[0], c[1] - origin0[1]]);
+    let (tangent, bend) = (rotated(dc), rotated(ddc));
+    // Derivative with respect to the rotation.
+    let turned = |d: [f64; 2]| [-d[1], d[0]];
+    let rate = xd[s.0];
+    (0..2)
+        .map(|k| {
+            let mut grad = Vec::with_capacity(4);
+            add_grad(&mut grad, p[k], 1.0);
+            add_grad(&mut grad, s, -tangent[k]);
+            if let Some((q, a)) = body {
+                add_grad(&mut grad, q[k], -1.0);
+                add_grad(&mut grad, a, -turned(arm)[k]);
+            }
+            ModeEval {
+                value: x[p[k].0] - origin[k] - arm[k],
+                grad,
+                conv: spin * spin * arm[k]
+                    - rate * rate * bend[k]
+                    - 2.0 * spin * rate * turned(tangent)[k],
+            }
+        })
+        .collect()
+}
+
 /// Evaluates all deformation modes of `el` at position `q` and velocity `qd`.
 ///
 /// Beams and sliders return three modes (length, bending at node 1, bending
-/// at node 2); hinges, rotational motors and racks return one, gears two
-/// (line of centres, rolling). `q` and `qd` are
+/// at node 2); hinges, rotational motors and racks return one, gears
+/// two (line of centres, rolling) and tracks two (x, y). `q` and `qd` are
 /// indexed by [`CoordId`] and must satisfy `q.len() == qd.len() ==
 /// mech.coords.len()`; [`crate::analyze`] validates the model but this
 /// function does not check lengths.
@@ -240,6 +285,7 @@ pub fn element_modes(mech: &Mechanism, el: &Element, q: &[f64], qd: &[f64]) -> V
                 bending_mode(mech, &span, *p, *qn, *b, q),
             ]
         }
+        ElementKind::Track { p, body, s, path } => track_modes(mech, *p, *body, *s, path, q, qd),
         ElementKind::Hinge { a, b, .. } | ElementKind::RotMotor { a, b, .. } => {
             vec![rotation_mode(mech, *a, *b, q)]
         }
@@ -327,7 +373,7 @@ pub fn mode_roles(mech: &Mechanism) -> Vec<(usize, usize, ModeRole)> {
                 };
                 roles.push((idx, 0, role));
             }
-            ElementKind::Gear { .. } => {
+            ElementKind::Gear { .. } | ElementKind::Track { .. } => {
                 roles.push((idx, 0, ModeRole::Rigid));
                 roles.push((idx, 1, ModeRole::Rigid));
             }
@@ -382,7 +428,14 @@ mod tests {
             .gear(4, [1, 2], [1, 3], [0.1, 0.25], false)
             .gear(5, [2, 3], [2, 4], [0.3, 0.1], true)
             .rack(6, [3, 1], [4, 1], 0.7)
-            .rack(7, [3, 2], [1, 2], -2.5);
+            .rack(7, [3, 2], [1, 2], -2.5)
+            .track(
+                8,
+                3,
+                Some((2, 1)),
+                vec![[0.1, 0.0], [0.4, 0.1], [0.5, 0.4], [0.3, 0.5]],
+            )
+            .track(9, 2, None, vec![[0.0, 0.3], [0.1, 0.2], [0.3, 0.3]]);
         b.build().unwrap()
     }
 
@@ -425,7 +478,7 @@ mod tests {
             let vals = all_values(&mech, &q, &qd);
             assert!(!vals.is_empty());
             for v in vals {
-                assert_eq!(v, 0.0);
+                assert!(v.abs() < 1e-15, "got {v}");
             }
         }
     }

@@ -17,6 +17,8 @@ pub enum Tool {
     /// Drag between two nodes, or from a node to a link, to join them with
     /// gears.
     Gear,
+    /// Drag from a node in the direction it can move.
+    Track,
     /// Click a node to change its support.
     Support,
     /// Click a link to drive it.
@@ -30,6 +32,7 @@ pub enum Selection {
     Link(u32),
     Connector(u32),
     Gear(u32),
+    Track(u32),
 }
 
 /// What a drag draws.
@@ -38,6 +41,7 @@ pub enum DraftKind {
     Link(LinkShape),
     Spring,
     Gear,
+    Track,
 }
 
 /// Snapping in model units; the app derives it from the zoom.
@@ -72,13 +76,21 @@ struct Draft {
     to: [f64; 2],
 }
 
+/// What the Select tool moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dragged {
+    Node(u32),
+    /// Point with an index of a track.
+    TrackPoint(u32, usize),
+}
+
 /// Tool, selection and unfinished gestures.
 #[derive(Debug, Clone, Default)]
 pub struct Canvas {
     pub tool: Tool,
     selection: Option<Selection>,
     draft: Option<Draft>,
-    dragged: Option<u32>,
+    dragged: Option<Dragged>,
 }
 
 impl Canvas {
@@ -93,6 +105,7 @@ impl Canvas {
             Selection::Link(nr) => sketch.link(nr).is_some(),
             Selection::Connector(nr) => sketch.connector(nr).is_some(),
             Selection::Gear(nr) => sketch.gear(nr).is_some(),
+            Selection::Track(nr) => sketch.track(nr).is_some(),
         })
     }
 
@@ -104,19 +117,30 @@ impl Canvas {
             Tool::Beam => DraftKind::Link(LinkShape::Beam),
             Tool::Slider => DraftKind::Link(LinkShape::Slider),
             Tool::Spring => DraftKind::Spring,
-            Tool::Gear => {
+            Tool::Gear | Tool::Track => {
                 if node_at(editor.sketch(), p, snap.radius).is_none() {
                     return false;
                 }
-                DraftKind::Gear
+                if self.tool == Tool::Gear {
+                    DraftKind::Gear
+                } else {
+                    DraftKind::Track
+                }
             }
             Tool::Select => {
                 let node = node_at(editor.sketch(), p, snap.radius);
                 if let Some(nr) = node {
                     self.selection = Some(Selection::Node(nr));
                 }
-                self.dragged = node;
-                return node.is_some();
+                self.dragged = match (node, self.selection) {
+                    (Some(nr), _) => Some(Dragged::Node(nr)),
+                    (None, Some(Selection::Track(nr))) => {
+                        track_point_at(editor.sketch(), nr, p, snap.radius)
+                            .map(|i| Dragged::TrackPoint(nr, i))
+                    }
+                    _ => None,
+                };
+                return self.dragged.is_some();
             }
             Tool::Support | Tool::Drive => return false,
         };
@@ -135,11 +159,17 @@ impl Canvas {
         if let Some(draft) = &mut self.draft {
             draft.to = position(editor.sketch(), end_at(editor.sketch(), p, snap)).unwrap_or(p);
         }
-        if let Some(nr) = self.dragged {
-            let to = snap.to_grid(p);
-            // The node stays at its last valid place.
-            let _ = editor.apply_merged(("drag node", nr), |s| s.move_node(nr, to));
-        }
+        let to = snap.to_grid(p);
+        // What is dragged stays at its last valid place.
+        let _ = match self.dragged {
+            Some(Dragged::Node(nr)) => {
+                editor.apply_merged(("drag node", nr), |s| s.move_node(nr, to))
+            }
+            Some(Dragged::TrackPoint(nr, i)) => {
+                editor.apply_merged(("drag track", nr), |s| s.move_track_point(nr, i, to))
+            }
+            None => Ok(()),
+        };
     }
 
     /// Finishes a drag at `p`. A drawn link becomes selected; one that is too
@@ -173,6 +203,10 @@ impl Canvas {
         }
         self.selection = Some(match draft.kind {
             DraftKind::Gear => return Ok(()),
+            DraftKind::Track => match draft.from {
+                End::Node(nr) => Selection::Track(editor.apply(|s| s.add_track(nr, b))?),
+                End::Point(_) => return Ok(()),
+            },
             DraftKind::Link(shape) => {
                 Selection::Link(editor.apply(|s| s.add_link(shape, draft.from, to))?)
             }
@@ -208,7 +242,7 @@ impl Canvas {
     pub fn click(&mut self, editor: &mut Editor, p: [f64; 2], snap: Snap) -> Result<(), EditError> {
         self.cancel();
         match self.tool {
-            Tool::Select | Tool::Beam | Tool::Slider | Tool::Spring | Tool::Gear => {
+            Tool::Select | Tool::Beam | Tool::Slider | Tool::Spring | Tool::Gear | Tool::Track => {
                 self.selection = hit(editor.sketch(), p, snap.radius);
             }
             Tool::Support => {
@@ -252,6 +286,7 @@ impl Canvas {
             Selection::Link(nr) => s.delete_link(nr),
             Selection::Connector(nr) => s.delete_connector(nr),
             Selection::Gear(nr) => s.delete_gear(nr),
+            Selection::Track(nr) => s.delete_track(nr),
         })?;
         self.selection = None;
         Ok(())
@@ -275,13 +310,15 @@ fn next_support(fix_x: bool, fix_y: bool) -> (bool, bool) {
 }
 
 /// Object at `p`: the nearest node within `radius`, else the nearest link,
-/// else the nearest connector, else the nearest rim of a wheel.
+/// else the nearest connector, else the nearest rim of a wheel,
+/// else the nearest track.
 fn hit(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<Selection> {
     node_at(sketch, p, radius)
         .map(Selection::Node)
         .or_else(|| link_at(sketch, p, radius).map(Selection::Link))
         .or_else(|| connector_at(sketch, p, radius).map(Selection::Connector))
         .or_else(|| gear_at(sketch, p, radius).map(Selection::Gear))
+        .or_else(|| track_at(sketch, p, radius).map(Selection::Track))
 }
 
 fn node_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
@@ -319,6 +356,25 @@ fn gear_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
         }),
         radius,
     )
+}
+
+fn track_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
+    let distance = |nr| {
+        let curve = sketch.track_curve(nr);
+        let parts = curve.windows(2).map(|w| distance_to_segment(p, w[0], w[1]));
+        parts.fold(f64::INFINITY, f64::min)
+    };
+    nearest(sketch.tracks.iter().map(|t| (t.nr, distance(t.nr))), radius)
+}
+
+/// Index of the point of track `nr` at `p`.
+fn track_point_at(sketch: &Sketch, nr: u32, p: [f64; 2], radius: f64) -> Option<usize> {
+    let points = sketch.track_points(nr).into_iter().enumerate();
+    points
+        .map(|(i, q)| (i, distance(p, q)))
+        .filter(|&(_, d)| d <= radius)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 fn nearest(items: impl Iterator<Item = (u32, f64)>, radius: f64) -> Option<u32> {

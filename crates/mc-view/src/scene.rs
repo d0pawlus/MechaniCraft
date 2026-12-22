@@ -5,6 +5,7 @@ use mc_kineto::{Between, Connector};
 
 use crate::document::Document;
 use crate::gears::poses;
+use crate::tracks::corners;
 
 /// A node with its coordinates and supports.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,13 +125,18 @@ impl Scene {
     }
 }
 
-/// Rectangle containing every node of `scene` and every wheel of `mech` in
+/// Rectangle containing every node of `scene` and every wheel and track of `mech` in
 /// every state of `traj`.
 pub(crate) fn trajectory_bounds(
     mech: &Mechanism,
     scene: &Scene,
     traj: &Trajectory,
 ) -> Option<Bounds> {
+    let tracks: Vec<_> = traj
+        .states
+        .iter()
+        .flat_map(|s| corners(mech, &s.q))
+        .collect();
     let wheels = traj.states.iter().flat_map(|s| poses(mech, &s.q));
     let rims: Vec<_> = wheels
         .flat_map(|g| g.corners().collect::<Vec<_>>())
@@ -145,6 +151,7 @@ pub(crate) fn trajectory_bounds(
                     .filter_map(move |n| point(&s.q, [n.x, n.y]))
             })
             .chain(rims)
+            .chain(tracks)
             .filter(|p| p[0].is_finite() && p[1].is_finite()),
     )
 }

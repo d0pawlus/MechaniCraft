@@ -13,7 +13,8 @@ const FORMAT: &str = "mechanicraft";
 /// - 2: motion laws
 /// - 3: springs, dampers, friction, sensors and external torques
 /// - 4: gears, belts and racks
-const VERSION: u32 = 4;
+/// - 5: tracks
+const VERSION: u32 = 5;
 
 /// Errors reading a `.mcraft` file.
 #[derive(Debug, Error)]

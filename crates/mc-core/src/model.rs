@@ -11,6 +11,12 @@ use std::collections::{HashMap, HashSet};
 use mc_motion::InputLaw;
 use thiserror::Error;
 
+use crate::path::Path;
+
+/// Distance of a node from its track, relative to the track, that counts as
+/// lying on it.
+const ON_TRACK_TOL: f64 = 1e-6;
+
 /// Length below which a beam or slider is considered degenerate.
 const ZERO_LENGTH_TOL: f64 = 1e-12;
 
@@ -87,6 +93,17 @@ pub enum ElementKind {
         /// Initial direction of the line in radians.
         direction: f64,
     },
+    /// Node `p` moves along a curve.
+    Track {
+        p: [CoordId; 2],
+        /// A node and the angle of the body that carries the curve; `None` for
+        /// the ground.
+        body: Option<([CoordId; 2], CoordId)>,
+        /// Parameter of the node on the curve.
+        s: CoordId,
+        /// The curve in the initial position of the body.
+        path: Path,
+    },
 }
 
 impl ElementKind {
@@ -101,13 +118,20 @@ impl ElementKind {
             Self::Gear {
                 p, q, a, b, line, ..
             } => vec![p[0], p[1], q[0], q[1], *a, *b, *line],
+            Self::Track { p, body, s, .. } => {
+                let body = body.iter().flat_map(|(q, a)| [q[0], q[1], *a]);
+                [p[0], p[1], *s].into_iter().chain(body).collect()
+            }
             Self::Hinge { a, b, .. } | Self::RotMotor { a, b, .. } => vec![*a, *b],
         }
     }
 
     /// Whether an input can act on the element.
     pub fn is_drivable(&self) -> bool {
-        !matches!(self, Self::Gear { .. } | Self::Rack { .. })
+        !matches!(
+            self,
+            Self::Gear { .. } | Self::Rack { .. } | Self::Track { .. }
+        )
     }
 
     fn is_finite(&self) -> bool {
@@ -228,6 +252,10 @@ pub enum ModelError {
     BadGear(u32),
     #[error("the wheel of rack {0} is centred on its line")]
     WheelOnRack(u32),
+    #[error("track {0} needs two or more points, neighbours being different")]
+    BadTrack(u32),
+    #[error("track {0} does not pass through its node")]
+    TrackMissesNode(u32),
     #[error("element {element} refers to a coordinate that does not exist")]
     InvalidCoordId { element: u32 },
     #[error("coordinate {0} has a non-finite initial value")]
@@ -250,7 +278,7 @@ struct AngleSpec {
     fixed: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum ElementSpec {
     Beam {
         nr: u32,
@@ -285,6 +313,14 @@ enum ElementSpec {
         angles: [u32; 2],
         direction: f64,
     },
+    Track {
+        nr: u32,
+        /// The guided node, then the node of the body if there is one.
+        nodes: Vec<u32>,
+        /// The angle of the body if there is one.
+        angles: Vec<u32>,
+        points: Vec<[f64; 2]>,
+    },
 }
 
 impl ElementSpec {
@@ -295,7 +331,8 @@ impl ElementSpec {
             | ElementSpec::Hinge { nr, .. }
             | ElementSpec::RotMotor { nr, .. }
             | ElementSpec::Gear { nr, .. }
-            | ElementSpec::Rack { nr, .. } => nr,
+            | ElementSpec::Rack { nr, .. }
+            | ElementSpec::Track { nr, .. } => nr,
         }
     }
 
@@ -305,6 +342,7 @@ impl ElementSpec {
             | ElementSpec::Slider { nodes, .. }
             | ElementSpec::Gear { nodes, .. }
             | ElementSpec::Rack { nodes, .. } => &nodes[..],
+            ElementSpec::Track { nodes, .. } => nodes,
             ElementSpec::Hinge { .. } | ElementSpec::RotMotor { .. } => &[],
         }
     }
@@ -317,6 +355,7 @@ impl ElementSpec {
             | ElementSpec::RotMotor { angles, .. }
             | ElementSpec::Gear { angles, .. }
             | ElementSpec::Rack { angles, .. } => &angles[..],
+            ElementSpec::Track { angles, .. } => angles,
         }
     }
 }
@@ -435,6 +474,25 @@ impl MechanismBuilder {
         self
     }
 
+    /// Declares a curve `nr` that guides `node`, see [`ElementKind::Track`].
+    /// `body` is a node and an angle of the body that carries it. `points` are
+    /// given in the initial position; the node has to lie on their curve.
+    pub fn track(
+        &mut self,
+        nr: u32,
+        node: u32,
+        body: Option<(u32, u32)>,
+        points: Vec<[f64; 2]>,
+    ) -> &mut Self {
+        self.elements.push(ElementSpec::Track {
+            nr,
+            nodes: std::iter::once(node).chain(body.map(|b| b.0)).collect(),
+            angles: body.map(|b| b.1).into_iter().collect(),
+            points,
+        });
+        self
+    }
+
     /// Applies motion law `law` to element `element_nr`.
     pub fn input(&mut self, element_nr: u32, law: InputLaw) -> &mut Self {
         self.inputs.push(Input { element_nr, law });
@@ -507,7 +565,7 @@ impl MechanismBuilder {
 
     fn check_zero_length(&self) -> Result<(), ModelError> {
         for e in &self.elements {
-            let &[n1, n2] = e.node_refs() else {
+            let (&[n1, n2], false) = (e.node_refs(), matches!(e, ElementSpec::Track { .. })) else {
                 continue;
             };
             // References were validated above, so both lookups succeed.
@@ -593,6 +651,39 @@ impl MechanismBuilder {
         let mut elements = Vec::with_capacity(self.elements.len());
         for e in &self.elements {
             let kind = match *e {
+                ElementSpec::Track {
+                    nr,
+                    ref nodes,
+                    ref angles,
+                    ref points,
+                } => {
+                    let p = node(nr, nodes[0])?;
+                    let body = match (nodes.get(1), angles.first()) {
+                        (Some(&n), Some(&a)) => {
+                            let q = node(nr, n)?;
+                            Some(([q.0, q.1], angle(nr, a)?))
+                        }
+                        _ => None,
+                    };
+                    let path = Path::new(points).map_err(|_| ModelError::BadTrack(nr))?;
+                    let start = [coords[p.0.0].value0, coords[p.1.0].value0];
+                    let (at, distance) = path.closest(start);
+                    if distance.is_nan() || distance > ON_TRACK_TOL * path.end() {
+                        return Err(ModelError::TrackMissesNode(nr));
+                    }
+                    let s = CoordId(coords.len());
+                    coords.push(Coord {
+                        label: CoordLabel::Internal(nr),
+                        value0: at,
+                        fixed: false,
+                    });
+                    ElementKind::Track {
+                        p: [p.0, p.1],
+                        body,
+                        s,
+                        path,
+                    }
+                }
                 ElementSpec::Beam { nr, nodes, angles } => {
                     let p = node(nr, nodes[0])?;
                     let q = node(nr, nodes[1])?;

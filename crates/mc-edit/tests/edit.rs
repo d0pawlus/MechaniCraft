@@ -1038,3 +1038,102 @@ fn gears_are_drawn_selected_and_deleted_with_the_pointer() {
     assert_eq!(result, Err(EditError::GearNeedsTarget));
     assert!(!c.press(&e, [0.0, 0.5], SNAP), "moves the view");
 }
+
+// --- tracks ------------------------------------------------------------------
+
+/// Driven crank 1-2 of length 0.1 and a rod to node 3, which a straight track
+/// along x guides.
+fn tracked() -> (Sketch, u32) {
+    let mut s = Sketch::default();
+    let crank = s
+        .add_link(
+            LinkShape::Beam,
+            End::Point([0.0, 0.0]),
+            End::Point([0.1, 0.0]),
+        )
+        .unwrap();
+    s.add_link(LinkShape::Beam, End::Node(2), End::Point([0.4, 0.0]))
+        .unwrap();
+    s.set_support(1, true, true).unwrap();
+    s.add_drive(crank).unwrap();
+    let nr = s.add_track(3, [0.7, 0.0]).unwrap();
+    (s, nr)
+}
+
+#[test]
+fn track_guides_a_node_and_can_be_bent() {
+    let (mut s, nr) = tracked();
+    assert_consistent(&s);
+    assert_eq!(s.status(), Status::Ready);
+    let start = s.track_points(nr)[0];
+    assert_abs_diff_eq!(start[0], 0.1, epsilon = 1e-12);
+    s.move_track_point(nr, 0, [0.1, 0.1]).unwrap();
+    s.move_track_point(nr, 1, [0.4, 0.02]).unwrap();
+    assert_eq!(s.node(3).unwrap().pos(), [0.4, 0.02], "the node is a point");
+    s.extend_track(nr, true).unwrap();
+    s.extend_track(nr, false).unwrap();
+    assert_eq!(s.track_points(nr).len(), 5);
+    s.remove_track_point(nr, 4).unwrap();
+    s.remove_track_point(nr, 0).unwrap();
+    s.remove_track_point(nr, 1).unwrap();
+    assert_eq!(s.track_points(nr).len(), 3, "the node stays");
+    assert_eq!(s.status(), Status::Ready);
+    let traj = analyze(&s.compile().unwrap().mechanism).unwrap();
+    assert!(traj.failure.is_none(), "{:?}", traj.failure);
+
+    assert_eq!(from_json(to_json(&s).as_bytes()).unwrap(), s);
+    let again = Sketch::from_project(&s.compile().unwrap());
+    assert_eq!(again.tracks, s.tracks);
+}
+
+#[test]
+fn track_on_a_link_moves_with_it_and_goes_with_it() {
+    let mut s = Sketch::default();
+    let mut beam = |from, to| {
+        s.add_link(LinkShape::Beam, End::Point(from), End::Point(to))
+            .unwrap()
+    };
+    let arm = beam([0.0, 0.0], [0.6, 0.0]);
+    let radius = beam([0.3, 0.0], [0.4, 0.0]);
+    s.set_support(1, true, true).unwrap();
+    s.set_support(3, true, true).unwrap();
+    s.add_drive(arm).unwrap();
+    let nr = s.add_track(4, [0.6, 0.0]).unwrap();
+    s.edit_track(nr, |t| t.body = Some(arm)).unwrap();
+    assert_consistent(&s);
+    assert_eq!(s.status(), Status::Ready);
+    assert_eq!(s.tracks_on_link(arm), [nr]);
+    let project = s.compile().unwrap();
+    assert_eq!(Sketch::from_project(&project).tracks, s.tracks);
+    for nr in [arm, radius] {
+        let mut s = s.clone();
+        s.delete_link(nr).unwrap();
+        assert_consistent(&s);
+        assert!(s.tracks.is_empty());
+    }
+}
+
+#[test]
+fn tracks_are_drawn_bent_and_deleted_with_the_pointer() {
+    let (mut s, nr) = tracked();
+    s.delete_track(nr).unwrap();
+    let mut e = Editor::new(s).unwrap();
+    let mut c = with_tool(Tool::Track);
+    draw(&mut c, &mut e, [0.4, 0.0], [0.7, 0.0]);
+    let nr = e.sketch().tracks[0].nr;
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Track(nr)));
+
+    c.tool = Tool::Select;
+    draw(&mut c, &mut e, [0.7, 0.0], [0.7, 0.2]);
+    let end = *e.sketch().track_points(nr).last().unwrap();
+    assert_abs_diff_eq!(end[1], 0.2, epsilon = 1e-9);
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Track(nr)));
+    e.undo();
+    assert_eq!(e.sketch().track_points(nr).last().unwrap()[1], 0.0);
+
+    c.select(None);
+    c.click(&mut e, [0.55, 0.0], SNAP).unwrap();
+    assert_eq!(c.selection(e.sketch()), Some(Selection::Track(nr)));
+    c.delete_selected(&mut e).unwrap();
+    assert!(e.sketch().tracks.is_empty());
+}

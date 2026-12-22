@@ -11,6 +11,7 @@ mod document;
 mod gears;
 mod playback;
 mod scene;
+mod tracks;
 mod transform;
 
 pub use channels::{Channel, Derivative};

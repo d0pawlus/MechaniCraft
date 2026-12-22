@@ -382,6 +382,7 @@ impl Sketch {
             let on_link = matches!(g.mesh, Mesh::Rack { link } if link == nr);
             !on_link && !g.wheels().iter().any(|w| dead.contains(&w.angle))
         });
+        self.tracks.retain(|t| t.body != Some(nr));
         self.remove_loose(&link.nodes);
         self.prune();
         Ok(())
@@ -415,6 +416,7 @@ impl Sketch {
         self.forces
             .retain(|f| f.node != nr && f.by.node() != Some(nr));
         self.torques.retain(|t| t.by.node() != Some(nr));
+        self.tracks.retain(|t| t.node != nr);
         self.gears
             .retain(|g| !g.wheels().iter().any(|w| w.node == nr));
         self.connectors.retain(|c| match c.between {
@@ -504,6 +506,7 @@ impl Sketch {
             .chain(couplings)
             .chain(connectors)
             .chain(self.gears.iter().map(|g| g.nr))
+            .chain(self.tracks.iter().map(|t| t.nr))
     }
 
     /// Index of an end of `link` that is supported in x and y.

@@ -11,6 +11,7 @@ const SLIDER_WIDTH: f32 = 8.0;
 const NODE_RADIUS: f32 = 4.0;
 const SUPPORT_SIZE: f32 = 10.0;
 const PATH_WIDTH: f32 = 1.5;
+const TRACK_WIDTH: f32 = 3.0;
 const DRIVE_RADIUS: f32 = 14.0;
 /// Grid lines beyond this number would only fill the area.
 const MAX_GRID_LINES: f64 = 500.0;
@@ -135,6 +136,11 @@ pub fn paint_connector(painter: &Painter, a: Pos2, b: Pos2, symbol: Symbol, colo
     line(vec![at(0.0, 0.0), b]);
 }
 
+/// Curve that guides a node.
+pub fn paint_track(painter: &Painter, curve: impl Iterator<Item = Pos2>, color: Color32) {
+    painter.line(curve.collect(), Stroke::new(TRACK_WIDTH, color));
+}
+
 /// A wheel on the screen.
 #[derive(Debug, Clone, Copy)]
 pub struct WheelMark {
@@ -224,6 +230,9 @@ pub fn paint(ui: &mut egui::Ui, doc: &Document, playback: &Playback, path_node: 
     for (connector, [a, b]) in doc.connector_ends(frame) {
         let symbol = Symbol::from(&connector.law);
         paint_connector(&painter, to_pos(&vt, a), to_pos(&vt, b), symbol, accent);
+    }
+    for curve in doc.tracks(frame) {
+        paint_track(&painter, curve.into_iter().map(|p| to_pos(&vt, p)), accent);
     }
     for gear in doc.gears(frame) {
         let marks = gear.wheels.iter().map(|w| WheelMark {
