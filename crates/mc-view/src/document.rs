@@ -129,7 +129,7 @@ impl Document {
             Some(_) => None,
         };
         let scene = Scene::from_mechanism(&project.mechanism);
-        let bounds = trajectory_bounds(&scene, &trajectory);
+        let bounds = trajectory_bounds(&project.mechanism, &scene, &trajectory);
         Ok(Document {
             name: name.to_owned(),
             project,

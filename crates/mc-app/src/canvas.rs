@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use mc_edit::LinkShape;
-use mc_view::{Document, LinkKind, Playback, ViewTransform};
+use mc_view::{BeltKind, Document, LinkKind, Playback, ViewTransform};
 
 /// Empty border around the mechanism, in points.
 pub const MARGIN: f64 = 32.0;
@@ -28,6 +28,11 @@ pub fn to_pos(vt: &ViewTransform, p: [f64; 2]) -> Pos2 {
     let s = vt.to_screen(p);
     // Screen coordinates fit comfortably in f32.
     Pos2::new(s[0] as f32, s[1] as f32)
+}
+
+/// Screen length of model length `l`.
+pub fn length_on_screen(vt: &ViewTransform, l: f64) -> f32 {
+    to_pos(vt, [l, 0.0]).x - to_pos(vt, [0.0, 0.0]).x
 }
 
 /// Model point at screen position `p`.
@@ -130,6 +135,54 @@ pub fn paint_connector(painter: &Painter, a: Pos2, b: Pos2, symbol: Symbol, colo
     line(vec![at(0.0, 0.0), b]);
 }
 
+/// A wheel on the screen.
+#[derive(Debug, Clone, Copy)]
+pub struct WheelMark {
+    pub center: Pos2,
+    pub radius: f32,
+    /// Counter-clockwise rotation, shown by a spoke.
+    pub turned: f32,
+}
+
+/// Wheels of a gear, joined by a belt if there is one.
+pub fn paint_gear(painter: &Painter, wheels: &[WheelMark], belt: Option<BeltKind>, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    for w in wheels {
+        painter.circle_stroke(w.center, w.radius, stroke);
+        // The screen y axis points down.
+        let spoke = w.radius * Vec2::angled(-w.turned);
+        painter.line_segment([w.center, w.center + spoke], stroke);
+    }
+    if let (&[a, b], Some(kind)) = (wheels, belt) {
+        for ends in belt_lines(a, b, kind) {
+            painter.line_segment(ends, stroke);
+        }
+    }
+}
+
+/// Straight parts of a belt: common tangents of two circles; none when one
+/// circle lies within or, for a crossed belt, overlaps the other.
+fn belt_lines(a: WheelMark, b: WheelMark, kind: BeltKind) -> Vec<[Pos2; 2]> {
+    let d = b.center - a.center;
+    // Which side of the second wheel the belt touches.
+    let r2 = match kind {
+        BeltKind::Open => b.radius,
+        BeltKind::Crossed => -b.radius,
+    };
+    let cos = (a.radius - r2) / d.length();
+    if !cos.is_finite() || cos.abs() >= 1.0 {
+        return Vec::new();
+    }
+    let sin = (1.0 - cos * cos).sqrt();
+    let u = d.normalized();
+    [sin, -sin]
+        .map(|s| {
+            let n = cos * u + s * u.rot90();
+            [a.center + a.radius * n, b.center + r2 * n]
+        })
+        .to_vec()
+}
+
 /// Origin and size of `rect` for a [`ViewTransform`].
 pub fn area(rect: Rect) -> ([f64; 2], [f64; 2]) {
     (
@@ -171,6 +224,15 @@ pub fn paint(ui: &mut egui::Ui, doc: &Document, playback: &Playback, path_node: 
     for (connector, [a, b]) in doc.connector_ends(frame) {
         let symbol = Symbol::from(&connector.law);
         paint_connector(&painter, to_pos(&vt, a), to_pos(&vt, b), symbol, accent);
+    }
+    for gear in doc.gears(frame) {
+        let marks = gear.wheels.iter().map(|w| WheelMark {
+            center: to_pos(&vt, w.center),
+            radius: length_on_screen(&vt, w.radius),
+            // A whole turn looks the same.
+            turned: (w.turned % std::f64::consts::TAU) as f32,
+        });
+        paint_gear(&painter, &marks.collect::<Vec<_>>(), gear.belt, accent);
     }
     for node in &doc.scene.nodes {
         let Some(p) = doc.node_position(frame, node.nr) else {
@@ -280,5 +342,39 @@ pub fn paint_grid(painter: &Painter, vt: &ViewTransform, rect: Rect, spacing: f6
             }
             k += 1.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wheel(x: f32, radius: f32) -> WheelMark {
+        WheelMark {
+            center: Pos2::new(x, 0.0),
+            radius,
+            turned: 0.0,
+        }
+    }
+
+    #[test]
+    fn belt_touches_both_wheels() {
+        let (a, b) = (wheel(0.0, 30.0), wheel(100.0, 10.0));
+        for kind in [BeltKind::Open, BeltKind::Crossed] {
+            let lines = belt_lines(a, b, kind);
+            assert_eq!(lines.len(), 2);
+            for [p, q] in lines {
+                let along = (q - p).normalized();
+                for (w, end) in [(a, p), (b, q)] {
+                    let spoke = end - w.center;
+                    assert!((spoke.length() - w.radius).abs() < 1e-3);
+                    assert!(spoke.dot(along).abs() < 1e-3, "tangent");
+                }
+                // A crossed belt passes between the centres.
+                assert_eq!(p.y * q.y < 0.0, kind == BeltKind::Crossed);
+            }
+        }
+        assert!(belt_lines(a, wheel(5.0, 10.0), BeltKind::Open).is_empty());
+        assert!(belt_lines(a, wheel(0.0, 30.0), BeltKind::Open).is_empty());
     }
 }

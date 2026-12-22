@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::connector::{Connector, Torque};
+use crate::gear::Gear;
 
 /// Upper bound on the steps of a whole motion, to keep memory use bounded (the
 /// importer has the same limit).
@@ -54,6 +55,14 @@ pub enum EditError {
     BadSpringCurve { nr: u32, why: CurveError },
     #[error("torque table: {0}")]
     BadTorque(CurveError),
+    #[error("gear {0} does not exist")]
+    UnknownGear(u32),
+    #[error(
+        "gear {0} needs teeth numbers above zero, and different ones when one gear is inside the other"
+    )]
+    BadTeeth(u32),
+    #[error("a gear needs two nodes, or a node and a link to roll on")]
+    GearNeedsTarget,
     #[error("links {0} and {1} do not meet at a node")]
     NotAdjacent(u32, u32),
 }
@@ -215,6 +224,8 @@ pub struct Sketch {
     pub torques: Vec<Torque>,
     #[serde(default)]
     pub connectors: Vec<Connector>,
+    #[serde(default)]
+    pub gears: Vec<Gear>,
 }
 
 /// Whether a sketch can be animated, and if not, what is missing.
@@ -306,7 +317,7 @@ impl Sketch {
                             .sum(),
                     });
                 }
-                CoordLabel::NodeY(_) => {}
+                CoordLabel::NodeY(_) | CoordLabel::Internal(_) => {}
                 CoordLabel::Angle(nr) => sketch.angles.push(Angle {
                     nr,
                     value: c.value0,
@@ -325,6 +336,10 @@ impl Sketch {
                         angles: [number(mech, *a), number(mech, *b)],
                         fixed: *fixed,
                     });
+                    continue;
+                }
+                ElementKind::Gear { .. } | ElementKind::Rack { .. } => {
+                    sketch.gears.extend(Self::gear_from_element(mech, e));
                     continue;
                 }
             };
@@ -391,6 +406,7 @@ impl Sketch {
                 b.hinge(c.nr, c.angles[0], c.angles[1], c.fixed);
             }
         }
+        self.build_gears(&mut b)?;
         for i in &self.inputs {
             if !is_valid_motion(&i.motion) {
                 return Err(EditError::BadMotion(i.element));
@@ -631,9 +647,12 @@ impl Step {
 }
 
 /// Node or angle number behind a coordinate of a validated mechanism.
-fn number(mech: &Mechanism, id: CoordId) -> u32 {
+pub(crate) fn number(mech: &Mechanism, id: CoordId) -> u32 {
     match mech.coords[id.0].label {
-        CoordLabel::NodeX(nr) | CoordLabel::NodeY(nr) | CoordLabel::Angle(nr) => nr,
+        CoordLabel::NodeX(nr)
+        | CoordLabel::NodeY(nr)
+        | CoordLabel::Angle(nr)
+        | CoordLabel::Internal(nr) => nr,
     }
 }
 

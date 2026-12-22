@@ -6,6 +6,7 @@ use std::f64::consts::{PI, TAU};
 use mc_motion::{MotionFile, parse_motion_file};
 
 use crate::connector::Between;
+use crate::gear::Mesh;
 use crate::sketch::{Angle, Coupling, EditError, Input, Law, Link, LinkShape, Node, Sketch, Step};
 
 /// Angle numbers start here, above the usual node numbers (as in SAM).
@@ -377,6 +378,10 @@ impl Sketch {
             Between::Angles(angles) => !angles.iter().any(|a| dead.contains(a)),
             Between::Nodes(_) => true,
         });
+        self.gears.retain(|g| {
+            let on_link = matches!(g.mesh, Mesh::Rack { link } if link == nr);
+            !on_link && !g.wheels().iter().any(|w| dead.contains(&w.angle))
+        });
         self.remove_loose(&link.nodes);
         self.prune();
         Ok(())
@@ -410,6 +415,8 @@ impl Sketch {
         self.forces
             .retain(|f| f.node != nr && f.by.node() != Some(nr));
         self.torques.retain(|t| t.by.node() != Some(nr));
+        self.gears
+            .retain(|g| !g.wheels().iter().any(|w| w.node == nr));
         self.connectors.retain(|c| match c.between {
             Between::Nodes(nodes) => !nodes.contains(&nr),
             Between::Angles(_) => true,
@@ -434,6 +441,7 @@ impl Sketch {
                     })
                     .flatten(),
             )
+            .chain(self.gears.iter().flat_map(|g| g.wheels()).map(|w| w.angle))
             .collect();
         self.angles.retain(|a| used.contains(&a.nr));
     }
@@ -495,6 +503,7 @@ impl Sketch {
             .map(|l| l.nr)
             .chain(couplings)
             .chain(connectors)
+            .chain(self.gears.iter().map(|g| g.nr))
     }
 
     /// Index of an end of `link` that is supported in x and y.
@@ -507,7 +516,7 @@ impl Sketch {
     }
 
     /// Direction of the line between two nodes; 0 for an unknown node.
-    fn line_angle(&self, nodes: [u32; 2]) -> f64 {
+    pub(crate) fn line_angle(&self, nodes: [u32; 2]) -> f64 {
         match (self.node(nodes[0]), self.node(nodes[1])) {
             (Some(p), Some(q)) => (q.y - p.y).atan2(q.x - p.x),
             _ => 0.0,

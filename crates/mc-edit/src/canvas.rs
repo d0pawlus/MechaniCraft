@@ -14,6 +14,9 @@ pub enum Tool {
     Slider,
     /// Drag between two nodes to connect them with a spring.
     Spring,
+    /// Drag between two nodes, or from a node to a link, to join them with
+    /// gears.
+    Gear,
     /// Click a node to change its support.
     Support,
     /// Click a link to drive it.
@@ -26,6 +29,7 @@ pub enum Selection {
     Node(u32),
     Link(u32),
     Connector(u32),
+    Gear(u32),
 }
 
 /// What a drag draws.
@@ -33,6 +37,7 @@ pub enum Selection {
 pub enum DraftKind {
     Link(LinkShape),
     Spring,
+    Gear,
 }
 
 /// Snapping in model units; the app derives it from the zoom.
@@ -87,6 +92,7 @@ impl Canvas {
             Selection::Node(nr) => sketch.node(nr).is_some(),
             Selection::Link(nr) => sketch.link(nr).is_some(),
             Selection::Connector(nr) => sketch.connector(nr).is_some(),
+            Selection::Gear(nr) => sketch.gear(nr).is_some(),
         })
     }
 
@@ -98,6 +104,12 @@ impl Canvas {
             Tool::Beam => DraftKind::Link(LinkShape::Beam),
             Tool::Slider => DraftKind::Link(LinkShape::Slider),
             Tool::Spring => DraftKind::Spring,
+            Tool::Gear => {
+                if node_at(editor.sketch(), p, snap.radius).is_none() {
+                    return false;
+                }
+                DraftKind::Gear
+            }
             Tool::Select => {
                 let node = node_at(editor.sketch(), p, snap.radius);
                 if let Some(nr) = node {
@@ -145,6 +157,11 @@ impl Canvas {
             return Ok(());
         };
         let to = end_at(editor.sketch(), p, snap);
+        // A wheel may touch the link it rolls on, so its distance is not
+        // checked.
+        if draft.kind == DraftKind::Gear {
+            return self.finish_gear(editor, draft.from, to, p, snap);
+        }
         let (Some(a), Some(b)) = (
             position(editor.sketch(), draft.from),
             position(editor.sketch(), to),
@@ -155,6 +172,7 @@ impl Canvas {
             return Ok(());
         }
         self.selection = Some(match draft.kind {
+            DraftKind::Gear => return Ok(()),
             DraftKind::Link(shape) => {
                 Selection::Link(editor.apply(|s| s.add_link(shape, draft.from, to))?)
             }
@@ -165,11 +183,32 @@ impl Canvas {
         Ok(())
     }
 
+    fn finish_gear(
+        &mut self,
+        editor: &mut Editor,
+        from: End,
+        to: End,
+        p: [f64; 2],
+        snap: Snap,
+    ) -> Result<(), EditError> {
+        if from == to {
+            return Ok(());
+        }
+        let link = link_at(editor.sketch(), p, snap.radius);
+        let nr = match (from, to, link) {
+            (End::Node(a), End::Node(b), _) => editor.apply(|s| s.add_gear(a, b))?,
+            (End::Node(a), _, Some(link)) => editor.apply(|s| s.add_rack(a, link))?,
+            _ => return Err(EditError::GearNeedsTarget),
+        };
+        self.selection = Some(Selection::Gear(nr));
+        Ok(())
+    }
+
     /// Click without a drag: selects, changes a support or adds a drive.
     pub fn click(&mut self, editor: &mut Editor, p: [f64; 2], snap: Snap) -> Result<(), EditError> {
         self.cancel();
         match self.tool {
-            Tool::Select | Tool::Beam | Tool::Slider | Tool::Spring => {
+            Tool::Select | Tool::Beam | Tool::Slider | Tool::Spring | Tool::Gear => {
                 self.selection = hit(editor.sketch(), p, snap.radius);
             }
             Tool::Support => {
@@ -212,6 +251,7 @@ impl Canvas {
             Selection::Node(nr) => s.delete_node(nr),
             Selection::Link(nr) => s.delete_link(nr),
             Selection::Connector(nr) => s.delete_connector(nr),
+            Selection::Gear(nr) => s.delete_gear(nr),
         })?;
         self.selection = None;
         Ok(())
@@ -235,12 +275,13 @@ fn next_support(fix_x: bool, fix_y: bool) -> (bool, bool) {
 }
 
 /// Object at `p`: the nearest node within `radius`, else the nearest link,
-/// else the nearest connector.
+/// else the nearest connector, else the nearest rim of a wheel.
 fn hit(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<Selection> {
     node_at(sketch, p, radius)
         .map(Selection::Node)
         .or_else(|| link_at(sketch, p, radius).map(Selection::Link))
         .or_else(|| connector_at(sketch, p, radius).map(Selection::Connector))
+        .or_else(|| gear_at(sketch, p, radius).map(Selection::Gear))
 }
 
 fn node_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
@@ -265,6 +306,16 @@ fn connector_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
         sketch.connectors.iter().filter_map(|c| {
             let [a, b] = sketch.connector_ends(c.nr)?;
             Some((c.nr, distance_to_segment(p, a, b)))
+        }),
+        radius,
+    )
+}
+
+fn gear_at(sketch: &Sketch, p: [f64; 2], radius: f64) -> Option<u32> {
+    nearest(
+        sketch.gears.iter().flat_map(|g| {
+            let circles = sketch.gear_circles(g.nr).into_iter();
+            circles.map(move |(c, r)| (g.nr, (distance(c, p) - r).abs()))
         }),
         radius,
     )

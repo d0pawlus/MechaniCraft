@@ -685,3 +685,76 @@ fn forces_and_torques_get_rows_and_can_be_removed() {
     press(&mut h, "Remove");
     assert_eq!(h.state().editor.sketch().forces.len(), before);
 }
+
+// --- gears -------------------------------------------------------------------
+
+/// A driven crank with a planet on it, geared to a wheel at the fixed end.
+fn draw_planetary(h: &mut Ui) {
+    press(h, "New");
+    drag(h, [0.0, 0.0], [0.2, 0.0]);
+    press(h, "Support");
+    click(h, [0.0, 0.0]);
+    press(h, "Drive");
+    click(h, [0.1, 0.0]);
+    press(h, "Gear");
+    drag(h, [0.0, 0.0], [0.2, 0.0]);
+}
+
+#[test]
+fn planetary_gear_is_drawn_and_animated() {
+    let mut h = harness(ViewerApp::new());
+    draw_planetary(&mut h);
+    press(&mut h, "Wheel at node 1");
+    press(&mut h, "held still");
+    let sketch = h.state().editor.sketch();
+    let gear = sketch.gears[0];
+    assert_eq!(sketch.shaft(gear.nr, 0), Some(mc_edit::Shaft::Ground));
+
+    press(&mut h, "View");
+    let doc = h.state().doc.as_ref().expect("runs");
+    let last = doc.gears(doc.frame_count() - 1);
+    // Equal gears: the planet makes two turns.
+    let [sun, planet] = last[0].wheels[..] else {
+        panic!("two wheels");
+    };
+    assert!(sun.turned.abs() < 1e-12);
+    assert!((planet.turned - 2.0 * std::f64::consts::TAU).abs() < 1e-9);
+    assert_eq!(last[0].belt, None);
+    let bounds = doc.bounds().expect("nodes");
+    assert!((bounds.min[0] + 0.3).abs() < 1e-3, "{bounds:?}");
+}
+
+#[test]
+fn gears_become_a_belt_in_the_panel() {
+    let mut h = harness(ViewerApp::new());
+    draw_planetary(&mut h);
+    let nr = h.state().editor.sketch().gears[0].nr;
+    press(&mut h, "One gear inside the other");
+    let radii: Vec<f64> = h
+        .state()
+        .editor
+        .sketch()
+        .gear_circles(nr)
+        .iter()
+        .map(|c| c.1)
+        .collect();
+    assert!((radii[0] - 0.4).abs() < 1e-12 && (radii[1] - 0.2).abs() < 1e-12);
+    h.get_by_label("Kind").click();
+    h.run_steps(3);
+    h.get_by_label("Belt").click();
+    h.run_steps(3);
+    press(&mut h, "Crossed");
+    let gear = h.state().editor.sketch().gears[0];
+    assert!(
+        matches!(gear.mesh, mc_edit::Mesh::Belt { crossed: true, .. }),
+        "{gear:?}"
+    );
+    // Found again from the node, also when a link covers it.
+    h.state_mut()
+        .canvas
+        .select(Some(mc_edit::Selection::Node(2)));
+    h.run_steps(3);
+    press(&mut h, &format!("Belt {nr}"));
+    press(&mut h, "Delete");
+    assert!(h.state().editor.sketch().gears.is_empty());
+}

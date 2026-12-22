@@ -55,3 +55,5 @@ Uwagi z review podglądu, odłożone.
 
 - Import z `.SAM`: `CSINQ`, `CMOTIONFILE` i nowe elementy. Nazwy kluczy trzeba ustalić na przykładach SAM (Windows).
 - Tarcie zależne od siły nacisku: siła przegubu zależy wtedy od niewiadomych, więc potrzebna jest iteracja.
+- Moment bezwładności kół zębatych i pasowych. Dziś masę mają tylko węzły i człony.
+- Napęd wprost na kole bez członu (koło „on its own”). Dziś trzeba dorysować korbę.
